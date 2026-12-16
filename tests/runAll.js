@@ -110,6 +110,7 @@ const allTests = [
 	'word/drawings/selectionPane.html',
 	'word/unit-tests/fieldInstructionParser.html',
 	'word/mail-merge/mail-merge-csv.html',
+	'word/mail-merge/mail-merge-desktop.html',
 	'word/paragraph-borders/paragraph-borders.html',
 	'word/ruler-table-cells/ruler-table-cells.html',
 	'word/comments/navigation.html',
