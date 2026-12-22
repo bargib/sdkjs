@@ -328,9 +328,10 @@
 	 * Reads an expression or a text: in quotation marks, a nested field, or up to the next space, quotation mark or
 	 * nested field
 	 * @returns {?{text: string, pattern: string, isWildcard: boolean, isQuoted: boolean, isValue: boolean,
-	 * culture: ?Object, segments: Array<{text: string, source: *}>}} null at the end of the code. isValue: it holds
-	 * the value of a nested field. culture: that of the value, when all digits of the text are in it. segments:
-	 * the text in pieces, each with the source of its formatting.
+	 * culture: ?Object, segments: Array<{text: string, source: *}>, quoteSource: *}} null at the end of the code.
+	 * isValue: it holds the value of a nested field. culture: that of the value, when all digits of the text are in it.
+	 * segments: the text in pieces, each with the source of its formatting. quoteSource: that of the quotation mark
+	 * before the text.
 	 */
 	CIfFieldCode.prototype.readText = function()
 	{
@@ -338,7 +339,7 @@
 		if (this.pos >= this.items.length)
 			return null;
 
-		let result = {text : "", pattern : "", isWildcard : false, isQuoted : false, isValue : false, culture : null, segments : []};
+		let result = {text : "", pattern : "", isWildcard : false, isQuoted : false, isValue : false, culture : null, segments : [], quoteSource : null};
 		let first  = this.items[this.pos];
 		if ("string" !== typeof first)
 		{
@@ -346,8 +347,8 @@
 		}
 		else if (-1 !== QUOTES_OPEN.indexOf(first))
 		{
-			++this.pos;
-			result.isQuoted = true;
+			result.quoteSource = this.sources[this.pos++];
+			result.isQuoted    = true;
 			this.readQuoted(result, "\"" === first ? "\"" : QUOTES_CLOSE);
 		}
 		else
@@ -610,6 +611,184 @@
 		return {text : text, segments : !code.isMergeFormat && hasSource ? formatSegments(chosen.segments, text) : null, culture : chosen.culture || null};
 	}
 
+	//------------------------------------------------------Rules-------------------------------------------------------
+	// The fields that a rule can be, whether they compare, and the result they show in the template
+	const RULES = {
+		"IF"       : {isComparison : true,  result : "If"},
+		"NEXTIF"   : {isComparison : true,  result : "Next Record If"},
+		"SKIPIF"   : {isComparison : true,  result : "Skip Record If"},
+		"NEXT"     : {isComparison : false, result : "Next Record"},
+		"MERGEREC" : {isComparison : false, result : "Merge Record #"},
+		"MERGESEQ" : {isComparison : false, result : "Merge Sequence #"}
+	};
+
+	// What a text of a rule cannot hold: each of these quotation marks ends it in the proprietary editors, which show
+	// the backslash of \" too
+	const NOT_IN_RULE_TEXT = /["\u201C\u201D\u201E\u00AB\u00BB]/;
+
+	/**
+	 * Splits a text at the merge fields in it, which are written as in the template: \u00ABName\u00BB. Only the names
+	 * of known fields count, as a text can hold such quotation marks itself.
+	 * @param {string} text
+	 * @param {string[]} fieldNames
+	 * @returns {Array<{text: string}|{field: string}>}
+	 */
+	function splitAtFields(text, fieldNames)
+	{
+		return text.split(/(\u00AB[^\u00AB\u00BB]*\u00BB)/).filter(Boolean).map(function(piece)
+		{
+			let name = /^\u00AB[^\u00AB\u00BB]*\u00BB$/.test(piece) ? piece.slice(1, -1) : null;
+			return -1 !== fieldNames.indexOf(name) ? {field : name} : {text : piece};
+		});
+	}
+	/**
+	 * The name of a merge field, from a code that has nothing but the name
+	 * @param {string} code
+	 * @returns {?string} null for a code with switches, for another field, and for a name that the code does not give
+	 */
+	function readPlainMergeFieldName(code)
+	{
+		let match = /^[ \t]*MERGEFIELD[ \t]+("(?:\\"|[^"])*"|[^ \t"]+)[ \t]*$/i.exec(code);
+		if (!match)
+			return null;
+
+		let name = new CFieldInstructionParser().GetInstructionClass(code).GetName();
+		return name && (name === match[1] || quote(name) === match[1] || "\"" + name + "\"" === match[1]) ? name : null;
+	}
+	/**
+	 * The code of a merge field that has nothing but a name
+	 * @param {string} name
+	 * @returns {string}
+	 */
+	function createMergeFieldCode(name)
+	{
+		return " MERGEFIELD " + quote(name) + " ";
+	}
+	/**
+	 * Whether the code of a merge field gives its name again. It does not for a name that starts with a backslash, or one
+	 * that ends with a backslash and has to be quoted.
+	 */
+	function isWritableFieldName(name)
+	{
+		return !!name && name === readPlainMergeFieldName(createMergeFieldCode(name));
+	}
+	/**
+	 * The field code of a mail merge rule
+	 * @param {{type: string, field: string, operator: string, value: string, trueText: string, falseText: string}} rule
+	 * the texts and the value can hold merge fields, written as \u00ABName\u00BB
+	 * @param {string[]} fieldNames the names that are merge fields in the texts and in the value
+	 * @returns {?Array<{text: string, role: ?string}|{field: string, role: ?string}>} the code in order: its text and
+	 * the merge fields nested in it. role: trueText or falseText for the pieces of these texts. null when the rule
+	 * cannot be written as a field.
+	 */
+	function createRuleCode(rule, fieldNames)
+	{
+		let kind = Object.prototype.hasOwnProperty.call(RULES, rule.type) ? RULES[rule.type] : null;
+		if (!kind)
+			return null;
+
+		if (!kind.isComparison)
+			return [{text : " " + rule.type + " ", role : null}];
+
+		if (!isWritableFieldName(rule.field) || !Object.prototype.hasOwnProperty.call(OPERATORS, rule.operator))
+			return null;
+
+		let texts  = "IF" === rule.type ? ["value", "trueText", "falseText"] : ["value"];
+		let pieces = texts.map(function(name) { return splitAtFields(rule[name] || "", fieldNames); });
+		let isValid = pieces.every(function(text, index)
+		{
+			// A backslash at the end would take the closing quotation mark into the text
+			return !/\\$/.test(rule[texts[index]] || "") && text.every(function(piece)
+			{
+				return undefined !== piece.field ? isWritableFieldName(piece.field) : !NOT_IN_RULE_TEXT.test(piece.text);
+			});
+		});
+		if (!isValid)
+			return null;
+
+		let code = [{text : " " + rule.type + " ", role : null}, {field : rule.field, role : null}, {text : " " + rule.operator, role : null}];
+		texts.forEach(function(name, index)
+		{
+			let role = "value" === name ? null : name;
+			code.push({text : " ", role : null}, {text : "\"", role : role});
+			pieces[index].forEach(function(piece)
+			{
+				code.push(undefined !== piece.field ? {field : piece.field, role : role} : {text : piece.text, role : role});
+			});
+			code.push({text : "\"", role : role});
+		});
+		code.push({text : " ", role : null});
+		return code;
+	}
+	/**
+	 * Reads a field code as a mail merge rule
+	 * @param {Array<{text: string, source: *}|{value: string, source: *}>} parts the code in order: its text, and for
+	 * each merge field nested in it its name as value, written as \u00ABName\u00BB
+	 * @returns {?{type: string, field: string, operator: string, value: string, trueText: string, falseText: string,
+	 * sources: {trueText: Array, falseText: Array}}} null for a code that a rule cannot hold without a loss, such as one
+	 * with switches, or one that compares anything but a merge field. sources: where the formatting of the texts comes
+	 * from, piece by piece.
+	 */
+	function readRuleCode(parts)
+	{
+		let code = new CIfFieldCode(parts);
+		let type = code.readName();
+		if (!Object.prototype.hasOwnProperty.call(RULES, type))
+			return null;
+
+		let rule = {type : type, field : "", operator : "=", value : "", trueText : "", falseText : "", sources : {trueText : [], falseText : []}};
+		if (RULES[type].isComparison)
+		{
+			let left     = code.readText();
+			let operator = code.readOperator();
+			let right    = code.readText();
+			// In quotation marks the merge field would be compared as text, which a rule does not tell apart
+			if (!left || !operator || !right || left.isQuoted || !left.isValue || 1 !== left.segments.length)
+				return null;
+
+			// Outside quotation marks 26* is the number 26, but a rule writes it in quotation marks, as a text with a wildcard.
+			// Such a number can start with a space that does not break.
+			if (!right.isQuoted && /^\s*[-+]?\d[\s\S]*\*$/.test(right.text))
+				return null;
+
+			rule.field    = left.text.slice(1, -1);
+			rule.operator = operator;
+			rule.value    = right.text;
+		}
+		if ("IF" === type)
+		{
+			["trueText", "falseText"].forEach(function(name)
+			{
+				let text = code.readResultText();
+				rule[name]         = text.text;
+				// An empty text is formatted like its quotation marks
+				rule.sources[name] = text.segments.length || !text.quoteSource ? text.segments.map(function(segment) { return segment.source; }) : [text.quoteSource];
+			});
+		}
+		code.skipSpaces();
+		return code.pos >= code.items.length && isWritable(rule, parts) ? rule : null;
+	}
+	/**
+	 * Whether a rule that was read gives the same code again. A text can hold what a rule cannot write, and one that looks
+	 * like a merge field would become one.
+	 */
+	function isWritable(rule, parts)
+	{
+		let names = parts.filter(function(part) { return undefined !== part.value; }).map(function(part) { return part.value.slice(1, -1); });
+		let code  = createRuleCode(rule, names);
+		return !!code && names.length === code.filter(function(part) { return undefined !== part.field; }).length;
+	}
+	/**
+	 * What the field of a rule shows in the template. It has to show something, or it could not be found again.
+	 * @param {{type: string, trueText: string, falseText: string}} rule
+	 * @returns {string}
+	 */
+	function getRuleResult(rule)
+	{
+		return ("IF" === rule.type && (rule.trueText || rule.falseText))
+			|| "\u00AB" + AscCommon.translateManager.getValue(RULES[rule.type].result) + "\u00BB";
+	}
+
 	/**
 	 * A mail merge field other than MERGEFIELD: IF, NEXT, NEXTIF, SKIPIF, MERGEREC, MERGESEQ or FILLIN. Read as their
 	 * own type they are not taken for cross-references, and updating them keeps their result. The mail merge fills IF,
@@ -636,5 +815,10 @@
 	window['AscWord'].quoteFieldArgument = quote;
 	window['AscWord'].calculateIfField = calculateIfField;
 	window['AscWord'].calculateFieldComparison = calculateFieldComparison;
+	window['AscWord'].createMailMergeRuleCode = createRuleCode;
+	window['AscWord'].readMailMergeRuleCode = readRuleCode;
+	window['AscWord'].readPlainMergeFieldName = readPlainMergeFieldName;
+	window['AscWord'].createMergeFieldCode = createMergeFieldCode;
+	window['AscWord'].getMailMergeRuleResult = getRuleResult;
 	
 })(window);

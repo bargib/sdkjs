@@ -145,6 +145,7 @@ const allTests = [
 	'word/mail-merge/field-switches.html',
 	'word/mail-merge/if-fields.html',
 	'word/mail-merge/next-skip-fields.html',
+	'word/mail-merge/rules.html',
 	'word/numbering/numberingApplicator.html',
 	'word/numbering/numberingCalculation.html',
 	'word/numbering/numberingAutocorrect.html',
