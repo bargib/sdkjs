@@ -65,7 +65,7 @@
 	window['AscWord'].fieldtype_ADDIN        = 0x0014;
 	window['AscWord'].fieldtype_FORMCHECKBOX = 0x0015;
 	window['AscWord'].fieldtype_FORMDROPDOWN = 0x0016;
-	// Mail merge fields other than MERGEFIELD, kept but not evaluated yet
+	// Mail merge fields other than MERGEFIELD; FILLIN is kept but not evaluated
 	window['AscWord'].fieldtype_IF           = 0x0017;
 	window['AscWord'].fieldtype_NEXT         = 0x0018;
 	window['AscWord'].fieldtype_NEXTIF       = 0x0019;

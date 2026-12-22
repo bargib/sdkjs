@@ -715,6 +715,19 @@ CDocumentFieldsManager.prototype.Replace_MailMergeFields = function(Map)
         }
     }
 };
+/**
+ * The simple MERGEREC and MERGESEQ fields. A field that a number has already taken the place of is in no paragraph
+ * any more, so replacing it again changes nothing.
+ * @returns {ParaField[]}
+ */
+CDocumentFieldsManager.prototype.GetMailMergeNumberFields = function()
+{
+	return this.m_aFields.filter(function(field)
+	{
+		let type = field.Get_FieldType();
+		return AscWord.fieldtype_MERGEREC === type || AscWord.fieldtype_MERGESEQ === type;
+	});
+};
 CDocumentFieldsManager.prototype.Restore_MailMergeTemplate = function()
 {
     if (true === AscCommon.CollaborativeEditing.Is_SingleUser())
@@ -1671,6 +1684,7 @@ function CDocument(DrawingDocument, isMainLogicDocument)
     this.MailMergeMap             = null;
     this.MailMergePreview         = false;
     this.ComplexMailMergePreview  = []; // complex merge fields that show a record in the preview
+    this.SimpleMailMergePreview   = []; // simple NEXT, MERGEREC and MERGESEQ fields that are changed in the preview
     this.MailMergeFieldsHighlight = false; // Whether to highlight all fields related to mail merge
     this.MailMergeFields          = [];
 
@@ -18054,20 +18068,33 @@ CDocument.prototype.Preview_MailMergeResult = function(Index)
 		AscCommon.CollaborativeEditing.Set_GlobalLock(true);
 	}
 
-	this.FieldsManager.Update_MailMergeFields(this.MailMergeMap[Index]);
-	this.private_PreviewComplexMailMergeFields(this.MailMergeMap[Index]);
+	this.private_PreviewMailMergeFields(Index);
 	this.RecalculateFromStart(true);
 
 	this.Api.sync_PreviewMailMergeResult(Index);
 };
 /**
- * Shows the record in the MERGEFIELD complex fields of the template for the preview. The simple fields are shown by
- * the fields manager.
- * @param {Object} record
+ * Shows the letter of a record in the fields of the template for the preview: in MERGEFIELD, IF, MERGEREC and
+ * MERGESEQ. The fields that follow a NEXT field, or a NEXTIF field whose comparison holds, show the next record, as
+ * in the merged letter. NEXT, NEXTIF and SKIPIF show nothing themselves, and SKIPIF leaves nothing out here: every
+ * record can be previewed.
+ * @param {number} index the index of the record in the recipient list
  */
-CDocument.prototype.private_PreviewComplexMailMergeFields = function(record)
+CDocument.prototype.private_PreviewMailMergeFields = function(index)
 {
-	this.private_RestoreComplexMailMergePreview();
+	this.private_RestoreMailMergePreview();
+
+	// No letters are merged here, so the letter has no number among the merged ones
+	let lastIndex  = this.MailMergeMap.length - 1;
+	let first      = this.private_GetMailMergeRecipient(index, null, lastIndex);
+	let textFields = this.private_GetMailMergeFieldsInTextOrder(this.Content);
+	let reading    = this.private_ReadMailMergeLetter(textFields, first, lastIndex);
+	let last       = reading.last;
+
+	// The fields manager shows one record in all simple fields: the one for the fields outside the text
+	this.FieldsManager.Update_MailMergeFields(last.record);
+	this.private_FillSimpleMailMergeFields(reading.recipients, true);
+	this.private_FillSimpleMailMergeNumbers(this.FieldsManager, last, reading.recipients, true);
 
 	let elements = this.Content.slice();
 	this.SectPr.GetAllHdrFtrs().forEach(function(hdrFtr)
@@ -18082,24 +18109,33 @@ CDocument.prototype.private_PreviewComplexMailMergeFields = function(record)
 		inCode = inCode.concat(field.InstructionCF);
 	});
 
+	// A field in the code of another field is not shown itself: its value goes into the result of that field
+	let results = fields.map(function(field, index)
+	{
+		if (-1 !== inCode.indexOf(field) || index !== fields.indexOf(field))
+			return null;
+
+		return this.private_GetMailMergeFieldResult(field, reading.recipients.get(field) || last);
+	}, this);
+
 	let previewed = this.ComplexMailMergePreview;
 	this.private_ChangeForMailMergePreview(function()
 	{
 		fields.forEach(function(field, index)
 		{
-			let instruction = field.GetInstruction();
-			if (!instruction || AscWord.fieldtype_MERGEFIELD !== instruction.GetType()
-				|| -1 !== inCode.indexOf(field) || index !== fields.indexOf(field))
-				return;
-
-			let value = CDocumentFieldsManager.GetRecordValue(record, instruction.GetName());
-			if (field.ShowPreviewText(instruction.GetMergedText(value, field.GetResultLang())))
+			if (results[index] && field.ShowPreviewText(results[index].text, results[index].segments))
 				previewed.push(field);
 		});
 	});
 };
-CDocument.prototype.private_RestoreComplexMailMergePreview = function()
+CDocument.prototype.private_RestoreMailMergePreview = function()
 {
+	this.SimpleMailMergePreview.forEach(function(field)
+	{
+		field.Restore_Template();
+	});
+	this.SimpleMailMergePreview = [];
+
 	let previewed = this.ComplexMailMergePreview;
 	this.ComplexMailMergePreview = [];
 	this.private_ChangeForMailMergePreview(function()
@@ -18138,7 +18174,7 @@ CDocument.prototype.EndPreview_MailMergeResult = function()
 	AscCommon.CollaborativeEditing.Set_GlobalLock(false);
 
 	this.FieldsManager.Restore_MailMergeTemplate();
-	this.private_RestoreComplexMailMergePreview();
+	this.private_RestoreMailMergePreview();
 	this.RecalculateFromStart(true);
 
 	this.Api.sync_EndPreviewMailMergeResult();
@@ -18181,30 +18217,441 @@ CDocument.prototype.Get_MailMergeFieldValue = function(nIndex, sName)
 	return CDocumentFieldsManager.GetRecordValue(this.MailMergeMap[nIndex], sName);
 };
 /**
- * Fills the MERGEFIELD complex fields of a merged letter with its record. Simple fields are registered in the fields
- * manager when they are copied, complex fields are not, so they are looked up in the letter's elements.
- * @param {Array} elements the letter's elements in the merged document
- * @param {Object} record the field values of the letter
+ * A record with its numbers, for the fields of the mail merge
+ * @param {number} index the index of the record in the recipient list
+ * @param {?number} sequence the number of its letter among the merged ones; null in the preview, where no letters
+ * are merged
+ * @param {number} lastIndex the index of the last record that is merged
+ * @returns {{record: ?Object, index: number, number: ?number, sequence: ?number}} the record, its index and its
+ * number in the recipient list (MERGEREC), and the number of its letter among the merged letters (MERGESEQ). After
+ * the last record there is no record and there are no numbers: the fields stay empty.
  */
-CDocument.prototype.private_ReplaceComplexMailMergeFields = function(elements, record)
+CDocument.prototype.private_GetMailMergeRecipient = function(index, sequence, lastIndex)
+{
+	if (index > lastIndex)
+		return {record : null, index : index, number : null, sequence : null};
+
+	return {record : this.MailMergeMap[index], index : index, number : index + 1, sequence : sequence};
+};
+/**
+ * The recipient that the fields after a NEXT field are filled with: the next record, in the same letter
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} recipient
+ * @param {number} lastIndex the index of the last record that is merged
+ * @returns {{record: ?Object, index: number, number: ?number, sequence: ?number}}
+ */
+CDocument.prototype.private_GetNextMailMergeRecipient = function(recipient, lastIndex)
+{
+	if (!recipient.record)
+		return recipient;
+
+	return this.private_GetMailMergeRecipient(recipient.index + 1, recipient.sequence, lastIndex);
+};
+/**
+ * @param {ParaField|CComplexField} field a simple or a complex field
+ * @returns {?number}
+ */
+CDocument.prototype.private_GetMailMergeFieldType = function(field)
+{
+	if (!(field instanceof CComplexField))
+		return field.Get_FieldType();
+
+	let instruction = field.GetInstruction();
+	return instruction ? instruction.GetType() : null;
+};
+/**
+ * Whether a field is one that changes the record of a mail merge: NEXT, NEXTIF or SKIPIF
+ * @param {ParaField|CComplexField} field
+ * @returns {boolean}
+ */
+CDocument.prototype.private_IsMailMergeRuleField = function(field)
+{
+	let type = this.private_GetMailMergeFieldType(field);
+	return AscWord.fieldtype_NEXT === type || AscWord.fieldtype_NEXTIF === type || AscWord.fieldtype_SKIPIF === type;
+};
+/**
+ * What a field does to the record of a mail merge
+ * @param {ParaField|CComplexField} field
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} recipient the recipient that the
+ * field compares
+ * @returns {?string} "next" to go on to the next record: for a NEXT field, and for a NEXTIF field whose comparison
+ * holds; "skip" to leave the letter out: for a SKIPIF field whose comparison holds; null for nothing
+ */
+CDocument.prototype.private_GetMailMergeRule = function(field, recipient)
+{
+	let type = this.private_GetMailMergeFieldType(field);
+	if (AscWord.fieldtype_NEXT === type)
+		return "next";
+
+	// A simple field holds no other field, so its comparison is not about the record, and it is left alone
+	let isNext = AscWord.fieldtype_NEXTIF === type;
+	if ((!isNext && AscWord.fieldtype_SKIPIF !== type) || !(field instanceof CComplexField))
+		return null;
+
+	let parts = this.private_GetMailMergeCodeParts(field, recipient);
+	if (true !== AscWord.calculateFieldComparison(parts, isNext ? "NEXTIF" : "SKIPIF"))
+		return null;
+
+	return isNext ? "next" : "skip";
+};
+/**
+ * The fields in the text of a letter, in its order: simple and complex ones, also in tables and content controls.
+ * Text boxes, footnotes, headers and footers are no part of that order. As in the proprietary editors their fields
+ * are filled after the text, with the record that the letter ends with, so they are not listed.
+ * @param {Array} elements the elements of the letter
+ * @returns {{fields: Array<ParaField|CComplexField>, rules: Set<ParaField|CComplexField>}} rules: those of the fields
+ * that change the record. A NEXT, NEXTIF or SKIPIF field in the code or in the result of another field is not one of
+ * them: the proprietary editors pass over it or do not allow it.
+ */
+CDocument.prototype.private_GetMailMergeFieldsInTextOrder = function(elements)
+{
+	// Where the fields begin and end. Complex fields can span paragraphs, and those of a copied letter are only known
+	// paragraph by paragraph, so the begins and the ends are paired here.
+	let marks = [];
+	function readContent(content)
+	{
+		content.forEach(function(item)
+		{
+			let begin = item instanceof ParaField ? {isBegin : true, field : item} : null;
+			if (begin)
+				marks.push(begin);
+
+			if (item instanceof AscWord.ParaRun)
+				item.Content.forEach(readRunItem);
+			else if (Array.isArray(item.Content))
+				readContent(item.Content);
+
+			if (begin)
+				marks.push({isBegin : false, begin : begin});
+		});
+	}
+	function readRunItem(item)
+	{
+		if (para_FieldChar === item.Type && item.IsBegin())
+			marks.push({isBegin : true, field : item.GetComplexField()});
+		else if (para_FieldChar === item.Type && item.IsEnd())
+			marks.push({isBegin : false});
+	}
+
+	let paragraphs = [];
+	elements.forEach(function(element)
+	{
+		element.GetAllParagraphs({All : true, Shapes : false}, paragraphs);
+	});
+	paragraphs.forEach(function(paragraph)
+	{
+		paragraph.ProcessComplexFields();
+		readContent(paragraph.Content);
+	});
+
+	// A begin without an end, or an end without a begin, holds no other fields. A simple field knows its begin, so a
+	// begin without an end inside it is passed over, and an end without a begin inside it does not close it.
+	let begins = [];
+	marks.forEach(function(mark)
+	{
+		let last = begins[begins.length - 1];
+		if (mark.isBegin)
+		{
+			begins.push(mark);
+		}
+		else if (mark.begin)
+		{
+			begins.length = begins.indexOf(mark.begin);
+			mark.isPaired = mark.begin.isPaired = true;
+		}
+		else if (last && !(last.field instanceof ParaField))
+		{
+			mark.isPaired = begins.pop().isPaired = true;
+		}
+	});
+
+	let text  = {fields : [], rules : new Set()};
+	let depth = 0;
+	marks.forEach(function(mark)
+	{
+		if (mark.field)
+		{
+			text.fields.push(mark.field);
+			if (0 === depth && this.private_IsMailMergeRuleField(mark.field))
+				text.rules.add(mark.field);
+		}
+		if (mark.isPaired)
+			depth += mark.isBegin ? 1 : -1;
+	}, this);
+	return text;
+};
+/**
+ * Reads the fields of a letter in the order of its text and follows those that change the record: the fields after
+ * a NEXT field are filled with the next record, as are those after a NEXTIF field whose comparison holds, and a
+ * SKIPIF field whose comparison holds leaves the letter out.
+ * @param {{fields: Array<ParaField|CComplexField>, rules: Set<ParaField|CComplexField>}} text the fields of the letter
+ * in the order of its text, from private_GetMailMergeFieldsInTextOrder
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} first the recipient that the
+ * letter starts with
+ * @param {number} lastIndex the index of the last record that is merged
+ * @returns {{recipients: Map, last: Object, skipped: ?Object}} recipients: for each field in the text its recipient;
+ * empty when no field changes the record, so that all fields take the first one. last: the recipient that the
+ * letter ends with, which is also that of the fields outside the text. skipped: the recipient at which the letter is
+ * left out, else null.
+ */
+CDocument.prototype.private_ReadMailMergeLetter = function(text, first, lastIndex)
+{
+	let reading = {recipients : new Map(), last : first, skipped : null};
+	if (!text.rules.size)
+		return reading;
+
+	text.fields.forEach(function(field)
+	{
+		reading.recipients.set(field, reading.last);
+
+		let rule = text.rules.has(field) ? this.private_GetMailMergeRule(field, reading.last) : null;
+		if ("next" === rule)
+			reading.last = this.private_GetNextMailMergeRecipient(reading.last, lastIndex);
+		else if ("skip" === rule && !reading.skipped)
+			reading.skipped = reading.last;
+	}, this);
+	return reading;
+};
+/**
+ * Fills the simple fields in the text of a letter that the fields manager cannot fill, as it gives all fields the
+ * same record: the merge fields get the record that the reading of the letter found for them, and the NEXT fields
+ * get no text.
+ * @param {Map} recipients for each field in the text of the letter its recipient, from private_ReadMailMergeLetter
+ * @param {boolean} isPreview the fields show the text and stay, as in the preview; else the text takes their place
+ */
+CDocument.prototype.private_FillSimpleMailMergeFields = function(recipients, isPreview)
+{
+	let hidden = this.SimpleMailMergePreview;
+	recipients.forEach(function(recipient, field)
+	{
+		let type    = field instanceof ParaField ? field.Get_FieldType() : null;
+		let name    = AscWord.fieldtype_MERGEFIELD === type ? field.Get_Argument(0) : undefined;
+		let isMerge = undefined !== name;
+		if (!isMerge && AscWord.fieldtype_NEXT !== type)
+			return;
+
+		let value = isMerge ? CDocumentFieldsManager.GetRecordValue(recipient.record, name) : "";
+		if (!isPreview)
+		{
+			field.Replace_MailMerge(value);
+			return;
+		}
+
+		field.Map_MailMerge(value);
+		if (!isMerge)
+			hidden.push(field);
+	});
+};
+/**
+ * Fills the simple MERGEREC and MERGESEQ fields, in the text and outside it. Other editors save these two as simple
+ * fields. The fields manager knows them, but only fills merge fields.
+ * @param {CDocumentFieldsManager} fieldsManager
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} last the recipient that the letter
+ * ends with: that of the fields outside its text
+ * @param {Map} recipients for each field in the text of the letter its recipient, from private_ReadMailMergeLetter
+ * @param {boolean} isPreview the fields show the number and stay, as in the preview; else the number takes their place
+ */
+CDocument.prototype.private_FillSimpleMailMergeNumbers = function(fieldsManager, last, recipients, isPreview)
+{
+	let changed = this.SimpleMailMergePreview;
+	fieldsManager.GetMailMergeNumberFields().forEach(function(field)
+	{
+		let recipient = recipients.get(field) || last;
+		let number    = AscWord.fieldtype_MERGEREC === field.Get_FieldType() ? recipient.number : recipient.sequence;
+		let text      = null === number ? "" : "" + number;
+		if (!isPreview)
+		{
+			field.Replace_MailMerge(text);
+			return;
+		}
+
+		field.Map_MailMerge(text);
+		changed.push(field);
+	});
+};
+/**
+ * Starts going through the records of a mail merge letter by letter. A letter takes one record, unless the template
+ * holds the fields that change this: NEXT and NEXTIF put the next record into the same letter, and SKIPIF leaves a
+ * letter out.
+ * @param {number} firstIndex the index of the first record that is merged
+ * @param {number} lastIndex the index of the last record that is merged
+ * @returns {{text: Object, index: number, lastIndex: number, letters: number, first: ?Object, last: ?Object}} text:
+ * the fields in the text of the template, from private_GetMailMergeFieldsInTextOrder. index: of the record that the
+ * next letter starts with. letters: the merged letters so far, counted for MERGESEQ. first, last: the recipients that
+ * the current letter starts and ends with.
+ */
+CDocument.prototype.private_StartMailMerge = function(firstIndex, lastIndex)
+{
+	return {
+		text      : this.private_GetMailMergeFieldsInTextOrder(this.Content),
+		index     : firstIndex,
+		lastIndex : lastIndex,
+		letters   : 0,
+		first     : null,
+		last      : null
+	};
+};
+/**
+ * Goes on to the next letter of a mail merge: to the next record whose letter is not left out by a SKIPIF field.
+ * The template is read for it, so no letter is copied in vain.
+ * @param {Object} merge the state of the mail merge, from private_StartMailMerge
+ * @returns {boolean} false when no records are left
+ */
+CDocument.prototype.private_StartMailMergeLetter = function(merge)
+{
+	while (merge.index <= merge.lastIndex)
+	{
+		let first   = this.private_GetMailMergeRecipient(merge.index, merge.letters + 1, merge.lastIndex);
+		let reading = this.private_ReadMailMergeLetter(merge.text, first, merge.lastIndex);
+
+		// A letter that is left out takes its records along, and it is not counted: the next letter starts after them
+		merge.index = (reading.skipped || reading.last).index + 1;
+		if (reading.skipped)
+			continue;
+
+		++merge.letters;
+		merge.first = first;
+		merge.last  = reading.last;
+		return true;
+	}
+	return false;
+};
+/**
+ * Fills the fields of the current letter of a mail merge with its records
+ * @param {CDocument} merged the merged document
+ * @param {Array} elements the elements of the letter in the merged document
+ * @param {Object} merge the state of the mail merge, from private_StartMailMerge
+ */
+CDocument.prototype.private_FillMailMergeLetter = function(merged, elements, merge)
+{
+	// Only a template with fields that change the record is read letter by letter
+	let text    = merge.text.rules.size ? this.private_GetMailMergeFieldsInTextOrder(elements) : merge.text;
+	let reading = this.private_ReadMailMergeLetter(text, merge.first, merge.lastIndex);
+
+	// Before the fields manager, which fills the simple fields that are left: those outside the text
+	this.private_FillSimpleMailMergeFields(reading.recipients, false);
+	merged.FieldsManager.Replace_MailMergeFields(reading.last.record);
+	this.private_FillSimpleMailMergeNumbers(merged.FieldsManager, reading.last, reading.recipients, false);
+	this.private_ReplaceComplexMailMergeFields(elements, reading.last, reading.recipients);
+};
+/**
+ * What the mail merge fills a complex field with: the value of MERGEFIELD, the result of IF, and the number of the
+ * record for MERGEREC and MERGESEQ. NEXT, NEXTIF and SKIPIF have no text. The fields in the code of a field are read
+ * first, and nothing is changed.
+ * @param {CComplexField} field
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} recipient
+ * @returns {?{text: string, segments: ?Array<{text: string, run: ?AscWord.ParaRun}>, culture: ?Object}} null for a
+ * field that the mail merge does not fill. segments: the text in pieces, each with the run whose formatting it takes;
+ * null for the formatting of the field's result. culture: how the numbers in the text are written, when that is not in
+ * the editor's language.
+ */
+CDocument.prototype.private_GetMailMergeFieldResult = function(field, recipient)
+{
+	let instruction = field.GetInstruction();
+	let type        = instruction ? instruction.GetType() : null;
+	switch (type)
+	{
+		case AscWord.fieldtype_MERGEFIELD:
+		{
+			let value  = CDocumentFieldsManager.GetRecordValue(recipient.record, instruction.GetName());
+			let merged = instruction.GetMergedValue(value, field.GetResultLang());
+			return {text : merged.text, segments : null, culture : merged.culture};
+		}
+		case AscWord.fieldtype_MERGEREC:
+			return {text : null === recipient.number ? "" : "" + recipient.number, segments : null};
+		case AscWord.fieldtype_MERGESEQ:
+			return {text : null === recipient.sequence ? "" : "" + recipient.sequence, segments : null};
+		case AscWord.fieldtype_IF:
+			return this.private_GetMailMergeIfResult(field, recipient);
+		case AscWord.fieldtype_NEXT:
+			return {text : "", segments : null};
+		case AscWord.fieldtype_NEXTIF:
+		case AscWord.fieldtype_SKIPIF:
+		{
+			// A field whose comparison cannot be read stays, as such an IF field does
+			let name  = AscWord.fieldtype_NEXTIF === type ? "NEXTIF" : "SKIPIF";
+			let holds = AscWord.calculateFieldComparison(this.private_GetMailMergeCodeParts(field, recipient), name);
+			return null === holds ? null : {text : "", segments : null};
+		}
+	}
+	return null;
+};
+/**
+ * The code of a complex field in order, for reading its comparison: its text, and the values of the fields nested
+ * in it for a recipient
+ * @param {CComplexField} field
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} recipient
+ * @returns {Array<{text: string, source: *}|{value: string, source: *, culture: ?Object}>}
+ */
+CDocument.prototype.private_GetMailMergeCodeParts = function(field, recipient)
+{
+	return field.GetInstructionParts().map(function(part)
+	{
+		if (part instanceof AscWord.ParaInstrText)
+			return {text : part.GetValue(), source : part.GetRun()};
+
+		// A field that the mail merge does not fill, such as DATE, stands for its result in the document
+		let nested = this.private_GetMailMergeFieldResult(part, recipient);
+		return {value : nested ? nested.text : part.GetResultText(), source : part, culture : nested ? nested.culture : null};
+	}, this);
+};
+CDocument.prototype.private_GetMailMergeIfResult = function(field, recipient)
+{
+	let result = AscWord.calculateIfField(this.private_GetMailMergeCodeParts(field, recipient));
+	if (!result || !result.segments)
+		return result;
+
+	// The value of a nested field is formatted as the result of that field
+	let segments = result.segments.map(function(segment)
+	{
+		let source = segment.source;
+		return {text : segment.text, run : source && source.GetResultRun ? source.GetResultRun() : source};
+	});
+	return {text : result.text, segments : segments, culture : result.culture};
+};
+/**
+ * Fills the complex fields of a merged letter with its records: MERGEFIELD, IF, MERGEREC and MERGESEQ, and takes
+ * out NEXT, NEXTIF and SKIPIF. Simple fields are registered in the fields manager when they are copied, complex
+ * fields are not, so they are looked up in the letter's elements.
+ * @param {Array} elements the letter's elements in the merged document
+ * @param {{record: ?Object, index: number, number: ?number, sequence: ?number}} last the recipient that the
+ * letter ends with: that of the fields outside its text, in text boxes, footnotes, headers and footers
+ * @param {Map} [recipients] for each field in the text of the letter its recipient, when a NEXT or NEXTIF field
+ * puts several records into the letter
+ */
+CDocument.prototype.private_ReplaceComplexMailMergeFields = function(elements, last, recipients)
 {
 	let fields = this.private_GetComplexFieldsForMailMerge(elements);
 
-	// A field in the code of another field, such as IF, becomes part of that code
-	let inCode = [];
+	// The field that holds a field in its code
+	let parents = new Map();
 	fields.forEach(function(field)
 	{
-		inCode = inCode.concat(field.InstructionCF);
+		field.InstructionCF.forEach(function(nested)
+		{
+			parents.set(nested, field);
+		});
 	});
 
-	fields.forEach(function(field)
+	// All texts are read before the first field is replaced: a replaced field takes the fields in its code along
+	let results = fields.map(function(field)
 	{
-		let instruction = field.GetInstruction();
-		if (!instruction || AscWord.fieldtype_MERGEFIELD !== instruction.GetType())
-			return;
+		return this.private_GetMailMergeFieldResult(field, (recipients && recipients.get(field)) || last);
+	}, this);
 
-		let value = CDocumentFieldsManager.GetRecordValue(record, instruction.GetName());
-		field.ReplaceWithText(instruction.GetMergedText(value, field.GetResultLang()), -1 !== inCode.indexOf(field));
+	let replaced = new Set();
+	fields.forEach(function(field, index)
+	{
+		let parent = parents.get(field);
+		for (let ancestor = parent; ancestor; ancestor = parents.get(ancestor))
+		{
+			if (replaced.has(ancestor))
+				return;
+		}
+
+		// In the code of a field that stays, such as a formula, the text becomes part of that code
+		let result = results[index];
+		if (result && field.ReplaceWithText(result.text, !!parent, result.segments))
+			replaced.add(field);
 	});
 };
 /**
@@ -18294,7 +18741,9 @@ CDocument.prototype.Get_MailMergedDocument = function(_nStartIndex, _nEndIndex)
 	var OverallIndex = 0;
 	this.ForceCopySectPr = true;
 
-	for (var Index = nStartIndex; Index <= nEndIndex; Index++)
+	// A letter takes one record, unless the template holds NEXT, NEXTIF or SKIPIF fields
+	let merge = this.private_StartMailMerge(nStartIndex, nEndIndex);
+	while (this.private_StartMailMergeLetter(merge))
 	{
 		var LetterStart = OverallIndex;
 
@@ -18331,8 +18780,7 @@ CDocument.prototype.Get_MailMergedDocument = function(_nStartIndex, _nEndIndex)
 		SectionPara.Set_SectionPr(SectPr, false);
 		LogicDocument.Content[OverallIndex++] = SectionPara;
 
-		LogicDocument.FieldsManager.Replace_MailMergeFields(this.MailMergeMap[Index]);
-		this.private_ReplaceComplexMailMergeFields(LogicDocument.Content.slice(LetterStart, OverallIndex), this.MailMergeMap[Index]);
+		this.private_FillMailMergeLetter(LogicDocument, LogicDocument.Content.slice(LetterStart, OverallIndex), merge);
 	}
 
 	this.CopyNumberingMap = null;
@@ -18341,14 +18789,16 @@ CDocument.prototype.Get_MailMergedDocument = function(_nStartIndex, _nEndIndex)
 	// Add an additional paragraph at the very end for the last section of the document
 	var SectPara = new AscWord.Paragraph();
 	LogicDocument.Content[OverallIndex++] = SectPara;
-	// Its headers and footers are copies too, filled with the last letter's record:
+	// Its headers and footers are copies too, filled as those of the last letter:
 	// shared with the template, they would show the template's fields
+	let lastRecipient = merge.last || this.private_GetMailMergeRecipient(nEndIndex + 1, null, nEndIndex);
 	LogicDocument.SectPr.Copy(this.SectPr, true);
 	LogicDocument.SectPr.Set_Type(c_oAscSectionBreakType.Continuous);
-	LogicDocument.FieldsManager.Replace_MailMergeFields(this.MailMergeMap[nEndIndex]);
+	LogicDocument.FieldsManager.Replace_MailMergeFields(lastRecipient.record);
+	this.private_FillSimpleMailMergeNumbers(LogicDocument.FieldsManager, lastRecipient, new Map(), false);
 	LogicDocument.SectPr.GetAllHdrFtrs().forEach(function(hdrFtr)
 	{
-		this.private_ReplaceComplexMailMergeFields(hdrFtr.GetContent().Content, this.MailMergeMap[nEndIndex]);
+		this.private_ReplaceComplexMailMergeFields(hdrFtr.GetContent().Content, lastRecipient);
 	}, this);
 
 	for (var Index = 0, Count = LogicDocument.Content.length; Index < Count; Index++)
@@ -18370,7 +18820,8 @@ CDocument.prototype.Get_MailMergedDocument = function(_nStartIndex, _nEndIndex)
 	AscCommon.g_oTableId.TurnOn();
 	AscCommon.History.TurnOn();
 
-	return LogicDocument;
+	// When SKIPIF fields leave out every letter, there is nothing to save
+	return merge.letters ? LogicDocument : null;
 };
 CDocument.prototype.ContinueTrackRevisions = function()
 {

@@ -205,15 +205,15 @@ $(function () {
 		assert.deepEqual(footnotes(merged), ['Ishøj', 'Vallensbæk']);
 	});
 
-	QUnit.test('a field nested in the code of another field becomes code', function (assert) {
+	QUnit.test('a field nested in the code of a field that stays becomes code', function (assert) {
 		const paragraph = newTemplate();
 		const outer = fieldChars();
 		const inner = fieldChars();
-		addRun(paragraph, [outer.begin, { instr : ' IF ' }, inner.begin, { instr : ' MERGEFIELD Name ' }, inner.separate,
-			'«Name»', inner.end, { instr : ' = "Anna" "yes" "no" ' }, outer.separate, 'no', outer.end]);
+		addRun(paragraph, [outer.begin, { instr : ' HYPERLINK "https://example.org/' }, inner.begin, { instr : ' MERGEFIELD Name ' },
+			inner.separate, '«Name»', inner.end, { instr : '" ' }, outer.separate, 'link', outer.end]);
 
 		const letter = logicDocument.Get_MailMergedDocument().Content[0];
-		assert.strictEqual(AscTest.GetParagraphText(letter), 'no', 'the result of the outer field is kept');
+		assert.strictEqual(AscTest.GetParagraphText(letter), 'link', 'the result of the outer field is kept');
 
 		letter.ProcessComplexFields();
 		const begins = [];
@@ -225,7 +225,7 @@ $(function () {
 		});
 		assert.strictEqual(begins.length, 1, 'only the outer field is left');
 		assert.strictEqual(begins[0].GetComplexField().GetInstructionLine().replace(/\s+/g, ' ').trim(),
-			'IF Anna = "Anna" "yes" "no"', 'the value is part of its code');
+			'HYPERLINK "https://example.org/Anna"', 'the value is part of its code');
 	});
 
 	QUnit.test('a field named as a property of every object is empty without a value', function (assert) {
@@ -357,7 +357,8 @@ $(function () {
 			});
 		});
 
-		logicDocument.MailMergeMap = [{ 'Cost\\Unit' : 'abc' }];
+		// The NEXT field before the merge field goes on to the second record
+		logicDocument.MailMergeMap = [{ 'Cost\\Unit' : 'first' }, { 'Cost\\Unit' : 'abc' }];
 		const merged = logicDocument.Get_MailMergedDocument();
 		assert.ok(-1 !== AscTest.GetParagraphText(merged.Content[0]).indexOf('ABC'), 'the merge field still finds its column');
 	});

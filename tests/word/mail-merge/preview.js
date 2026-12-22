@@ -138,12 +138,12 @@ $(function () {
 		assert.strictEqual(text(header), '«Name»');
 	});
 
-	QUnit.test('a field in the code of another field is not shown', function (assert) {
+	QUnit.test('a field in the code of a field that stays is not shown', function (assert) {
 		const paragraph = newTemplate();
 		const outer = fieldChars();
 		const inner = fieldChars();
-		addRun(paragraph, [outer.begin, { instr : ' IF ' }, inner.begin, { instr : ' MERGEFIELD Name ' }, inner.separate,
-			'«Name»', inner.end, { instr : ' = "Anna" "yes" "no" ' }, outer.separate, 'no', outer.end]);
+		addRun(paragraph, [outer.begin, { instr : ' HYPERLINK "https://example.org/' }, inner.begin, { instr : ' MERGEFIELD Name ' },
+			inner.separate, '«Name»', inner.end, { instr : '" ' }, outer.separate, 'link', outer.end]);
 		const template = runs(paragraph);
 
 		logicDocument.Preview_MailMergeResult(0);
