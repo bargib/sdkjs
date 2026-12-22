@@ -18045,6 +18045,256 @@ CDocument.prototype.Add_MailMergeField = function(Name)
 		this.FinalizeAction();
 	}
 };
+/**
+ * The mail merge rule at the cursor or in the selection: an IF, NEXTIF, SKIPIF, NEXT, MERGEREC or MERGESEQ field
+ * @returns {?{field: CComplexField, rule: Object}} null when there is none, or when its code holds more than a rule can
+ * tell, so that changing it as a rule would lose something
+ */
+CDocument.prototype.GetCurrentMailMergeRule = function()
+{
+	let current = this.GetCurrentComplexFields();
+	if (this.IsSelectionUse())
+	{
+		// A selection can hold several fields. It has a rule when that is the only one, apart from the fields nested in it.
+		// The fields in a footnote or a text box are listed with the text that refers to it, but they are not selected.
+		let paragraphs = this.GetSelectedParagraphs();
+		let selected   = this.GetAllFields(true).filter(function(field, index, all)
+		{
+			let paragraph = field instanceof CComplexField ? field.GetBeginChar().GetParagraph() : field.GetParagraph();
+			return index === all.indexOf(field) && -1 !== paragraphs.indexOf(paragraph);
+		});
+		current = selected.filter(function(field)
+		{
+			return !selected.some(function(other) { return other instanceof CComplexField && -1 !== other.InstructionCF.indexOf(field); });
+		});
+		if (1 !== current.length)
+			return null;
+	}
+
+	for (let index = 0; index < current.length; ++index)
+	{
+		let rule = current[index] instanceof CComplexField ? this.private_ReadMailMergeRule(current[index]) : null;
+		if (rule)
+			return {field : current[index], rule : rule};
+	}
+	return null;
+};
+CDocument.prototype.private_ReadMailMergeRule = function(field)
+{
+	let isPlain = this.private_HasOnlyRuleContent(field);
+	let rule = isPlain && AscWord.readMailMergeRuleCode(field.GetInstructionParts().map(function(part)
+	{
+		if (part instanceof AscWord.ParaInstrText)
+			return {text : part.GetValue(), source : part.GetRun()};
+
+		// A merge field with switches, or another field, has more to it than a name
+		let name = AscWord.readPlainMergeFieldName(part.GetInstructionLine());
+		isPlain = isPlain && null !== name;
+		return {value : "\u00AB" + name + "\u00BB", source : part};
+	}));
+	if (!rule || !isPlain)
+		return null;
+
+	// The texts of the code format the result, so a text with mixed formatting is more than a rule can tell
+	let isUniform = ["trueText", "falseText"].every(function(name)
+	{
+		let runs = rule.sources[name].map(this.private_GetFormatRun);
+		return runs.every(function(run) { return run && runs[0] && run.Pr.Is_Equal(runs[0].Pr); });
+	}, this);
+	return isUniform ? rule : null;
+};
+/**
+ * Whether a field stands in one paragraph, with nothing in its code but text and merge fields, and nothing in its
+ * result but text. Changing a rule writes the whole field again, so a picture or another field in it would be lost.
+ * @param {CComplexField} field
+ * @returns {boolean}
+ */
+CDocument.prototype.private_HasOnlyRuleContent = function(field)
+{
+	let depth    = 0; // more than 0 in the fields nested in it
+	let isResult = false;
+	let items    = this.private_GetFieldItems(field);
+	let isPlain  = null !== items && items.every(function(item)
+	{
+		if (para_InstrText === item.Type)
+			return !isResult;
+
+		if (para_FieldChar !== item.Type)
+			return (isResult || depth > 0) && (item.IsText() || item.IsSpace() || item.IsTab() || (item.IsBreak() && item.IsLineBreak()));
+
+		if (item.IsBegin())
+			++depth;
+		else if (item.IsEnd())
+			--depth;
+		else if (0 === depth)
+			isResult = true;
+		return depth >= 0 && !(isResult && depth > 0);
+	});
+	return isPlain && field.InstructionCF.every(function(nested)
+	{
+		return !nested.InstructionCF.length && this.private_HasOnlyRuleContent(nested);
+	}, this);
+};
+/**
+ * The items of a field, without the characters that begin and end it
+ * @param {CComplexField} field
+ * @returns {?Array} null for a field without an end, in several paragraphs, or with anything but runs in it
+ */
+CDocument.prototype.private_GetFieldItems = function(field)
+{
+	let beginRun = field.IsValid() ? field.GetBeginChar().GetRun() : null;
+	let endRun   = beginRun ? field.GetEndChar().GetRun() : null;
+	let parent   = beginRun ? beginRun.GetParent() : null;
+	if (!parent || !endRun || parent !== endRun.GetParent())
+		return null;
+
+	let items = [];
+	for (let pos = beginRun.GetPosInParent(parent), endPos = endRun.GetPosInParent(parent); pos <= endPos; ++pos)
+	{
+		if (!(parent.Content[pos] instanceof AscWord.ParaRun))
+			return null;
+
+		items = items.concat(parent.Content[pos].Content);
+	}
+	let begin = items.indexOf(field.GetBeginChar());
+	let end   = items.indexOf(field.GetEndChar());
+	return -1 !== begin && begin < end ? items.slice(begin + 1, end) : null;
+};
+/**
+ * The run that a piece of a field code takes its formatting from
+ * @param {?AscWord.ParaRun|CComplexField} source
+ * @returns {?AscWord.ParaRun}
+ */
+CDocument.prototype.private_GetFormatRun = function(source)
+{
+	return source && source.GetResultRun ? source.GetResultRun() : source;
+};
+/**
+ * Adds a mail merge rule at the cursor
+ * @param {{type: string, field: string, operator: string, value: string, trueText: string, falseText: string}} rule
+ * @returns {boolean} false when the rule cannot be written as a field, or when the text is locked
+ */
+CDocument.prototype.AddMailMergeRule = function(rule)
+{
+	let code = AscWord.createMailMergeRuleCode(rule, this.Get_MailMergeFieldsNameList());
+	if (!code || this.IsSelectionLocked(AscCommon.changestype_Paragraph_Content))
+		return false;
+
+	this.StartAction(AscDFH.historydescription_Document_AddComplexField, null, AscWord.ACTION_FLAGS.UPDATEALL_RECALCULATE);
+	this.private_AddMailMergeRuleRuns(code, AscWord.getMailMergeRuleResult(rule), this.GetDirectTextPr().Copy(), {});
+	this.FinalizeAction();
+	return true;
+};
+/**
+ * Changes the mail merge rule at the cursor. The texts of an IF field keep their formatting.
+ * @param {{type: string, field: string, operator: string, value: string, trueText: string, falseText: string}} rule
+ * @returns {boolean} false when there is no rule at the cursor, when the new one cannot be written as a field, or when
+ * the text is locked
+ */
+CDocument.prototype.EditMailMergeRule = function(rule)
+{
+	let current = this.GetCurrentMailMergeRule();
+	if (!current)
+		return false;
+
+	// The merge fields that the rule already holds stay fields, also when no recipients are loaded
+	let field = current.field;
+	let names = this.Get_MailMergeFieldsNameList().concat(field.InstructionCF.map(function(nested)
+	{
+		return nested.GetInstruction().GetName();
+	}));
+	let code = AscWord.createMailMergeRuleCode(rule, names);
+	// A selection that is larger than a content control may delete it, which says nothing about changing the text in it
+	let isEditable = field.GetBeginChar().GetRun().GetParentContentControls().every(function(control) { return control.CanBeEdited(); });
+	// The cursor or the selection is in the field, so that checks the header or the text box that the field is in as well
+	if (!code || !isEditable || this.IsSelectionLocked(AscCommon.changestype_Paragraph_Content, {
+		Type      : changestype_2_ElementsArray_and_Type,
+		Elements  : field.GetRelatedParagraphs(),
+		CheckType : AscCommon.changestype_Paragraph_Content
+	}))
+		return false;
+
+	let textPr = field.GetResultRun().Pr.Copy();
+	let rolePr = {};
+	["trueText", "falseText"].forEach(function(name)
+	{
+		let run = this.private_GetFormatRun(current.rule.sources[name][0]);
+		if (run)
+			rolePr[name] = run.Pr.Copy();
+	}, this);
+
+	this.StartAction(AscDFH.historydescription_Document_EditComplexFieldInstruction, null, AscWord.ACTION_FLAGS.UPDATEALL_RECALCULATE);
+	// The new field comes first, as the cursor does not stay in place in a content control or a link when the old one goes,
+	// and a content control that holds nothing else would be emptied
+	let beginRun = field.GetBeginChar().GetRun();
+	this.RemoveSelection();
+	beginRun.Make_ThisElementCurrent(false);
+	beginRun.SetCursorPosition(beginRun.GetElementPosition(field.GetBeginChar()));
+	let newBeginChar = this.private_AddMailMergeRuleRuns(code, AscWord.getMailMergeRuleResult(rule), textPr, rolePr);
+	field.RemoveField();
+	newBeginChar.GetComplexField().MoveCursorOutsideElement(false);
+	this.FinalizeAction();
+	return true;
+};
+/**
+ * Adds the field of a mail merge rule at the cursor, each part in a run of its own as files have them
+ * @param {Array<{text: string, role: ?string}|{field: string, role: ?string}>} code from createMailMergeRuleCode
+ * @param {string} result the text that the field shows
+ * @param {CTextPr} textPr the formatting of the field
+ * @param {{trueText: ?CTextPr, falseText: ?CTextPr}} rolePr the formatting of the texts in the code, when it differs
+ * @returns {?ParaFieldChar} the character that begins the field
+ */
+CDocument.prototype.private_AddMailMergeRuleRuns = function(code, result, textPr, rolePr)
+{
+	let logicDocument = this;
+	let paragraph     = this.GetCurrentParagraph(false, false, {ReplacePlaceHolder : true});
+	if (!paragraph)
+		return null;
+
+	function addRun(pr, fill)
+	{
+		let run = new AscWord.Run();
+		fill(run);
+		paragraph.Add(run);
+		run.SetPr(pr.Copy());
+	}
+	function addChar(pr, type)
+	{
+		let fieldChar = new ParaFieldChar(type, logicDocument);
+		addRun(pr, function(run)
+		{
+			run.AddToContent(-1, fieldChar);
+			fieldChar.SetRun(run);
+		});
+		return fieldChar;
+	}
+	function addField(pr, addCode, text)
+	{
+		let beginChar = addChar(pr, fldchartype_Begin);
+		addCode();
+		addChar(pr, fldchartype_Separate);
+		addRun(pr, function(run) { run.AddText(text); });
+		addChar(pr, fldchartype_End);
+		return beginChar;
+	}
+
+	let beginChar = addField(textPr, function()
+	{
+		code.forEach(function(part)
+		{
+			let pr = rolePr[part.role] || textPr;
+			if (undefined === part.field)
+				return addRun(pr, function(run) { run.AddInstrText(part.text); });
+
+			addField(pr, function()
+			{
+				addRun(pr, function(run) { run.AddInstrText(AscWord.createMergeFieldCode(part.field)); });
+			}, "\u00AB" + part.field + "\u00BB");
+		});
+	}, result);
+	paragraph.ProcessComplexFields();
+	return beginChar;
+};
 CDocument.prototype.Set_HighlightMailMergeFields = function(Value)
 {
 	if (Value !== this.MailMergeFieldsHighlight)

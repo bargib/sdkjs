@@ -643,6 +643,36 @@ CComplexField.prototype.GetInstructionParts = function()
 {
 	return this.InstructionParts;
 };
+/**
+ * Whether there are other fields in the code of the field. ChangeInstruction writes the code as text, so they would be lost.
+ * @returns {boolean}
+ */
+CComplexField.prototype.HasNestedFields = function()
+{
+	if (this.InstructionCF.length > 0 || !this.IsValid())
+		return this.InstructionCF.length > 0;
+
+	// A merge field that was inserted in the editor is a simple field, which does not get to InstructionCF
+	function getPosition(fieldChar)
+	{
+		let run      = fieldChar.GetRun();
+		let position = run.GetDocumentPositionFromObject();
+		position.push({Class : run, Position : run.GetElementPosition(fieldChar)});
+		return position;
+	}
+	let startPos = getPosition(this.BeginChar);
+	let endPos   = getPosition(this.SeparateChar ? this.SeparateChar : this.EndChar);
+	// The code can go over several paragraphs
+	let content  = this.GetTopDocumentContent();
+	return !!content && content.GetAllFields(false).some(function(field)
+	{
+		if (!(field instanceof AscWord.CSimpleField))
+			return false;
+
+		let fieldPos = field.GetDocumentPositionFromObject();
+		return AscWord.CompareDocumentPositions(startPos, fieldPos) < 0 && AscWord.CompareDocumentPositions(fieldPos, endPos) < 0;
+	});
+};
 CComplexField.prototype.SetInstructionLine = function(sLine)
 {
 	this.InstructionLine = sLine;

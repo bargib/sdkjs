@@ -10047,6 +10047,66 @@ background-repeat: no-repeat;\
 	{
 		this.WordControl.m_oLogicDocument.Add_MailMergeField(Name);
 	};
+	/**
+	 * The mail merge rule at the cursor, for the dialog that changes it
+	 * @returns {?{id: string, type: string, field: string, operator: string, value: string, trueText: string, falseText: string}}
+	 * id: tells the rule apart from another one with the same values. type: IF, NEXTIF, SKIPIF, NEXT, MERGEREC or MERGESEQ. Merge fields in the texts and in the value are written as
+	 * \u00ABName\u00BB. null when there is no rule, or one that holds more than these values.
+	 */
+	asc_docs_api.prototype.asc_GetMailMergeRule            = function()
+	{
+		let logicDocument = this.private_GetLogicDocument();
+		let current       = logicDocument ? logicDocument.GetCurrentMailMergeRule() : null;
+		if (!current)
+			return null;
+
+		let rule = current.rule;
+		return {
+			"id"        : current.field.GetFieldId(),
+			"type"      : rule.type,
+			"field"     : rule.field,
+			"operator"  : rule.operator,
+			"value"     : rule.value,
+			"trueText"  : rule.trueText,
+			"falseText" : rule.falseText
+		};
+	};
+	/**
+	 * Adds a mail merge rule at the cursor
+	 * @param {Object} rule as asc_GetMailMergeRule returns it
+	 * @returns {boolean} whether it was added
+	 */
+	asc_docs_api.prototype.asc_AddMailMergeRule            = function(rule)
+	{
+		let logicDocument = this.private_GetLogicDocument();
+		return !!logicDocument && logicDocument.AddMailMergeRule(readMailMergeRule(rule));
+	};
+	/**
+	 * Changes the mail merge rule at the cursor
+	 * @param {Object} rule as asc_GetMailMergeRule returns it
+	 * @returns {boolean} whether it was changed
+	 */
+	asc_docs_api.prototype.asc_EditMailMergeRule           = function(rule)
+	{
+		let logicDocument = this.private_GetLogicDocument();
+		return !!logicDocument && logicDocument.EditMailMergeRule(readMailMergeRule(rule));
+	};
+	function readMailMergeRule(rule)
+	{
+		// A number is taken as its text, also 0
+		function toText(value)
+		{
+			return undefined === value || null === value ? "" : "" + value;
+		}
+		return {
+			type      : rule["type"],
+			field     : toText(rule["field"]),
+			operator  : rule["operator"] || "=",
+			value     : toText(rule["value"]),
+			trueText  : toText(rule["trueText"]),
+			falseText : toText(rule["falseText"])
+		};
+	}
 	asc_docs_api.prototype.asc_SetHighlightMailMergeFields = function(Value)
 	{
 		this.WordControl.m_oLogicDocument.Set_HighlightMailMergeFields(Value);
@@ -12564,6 +12624,15 @@ background-repeat: no-repeat;\
 			return "";
 		
 		return complexField.GetInstructionLine();
+	};
+	/**
+	 * Whether there are other fields in the code of the current field, so that it cannot be changed as text without a loss
+	 * @returns {boolean}
+	 */
+	asc_docs_api.prototype.asc_HasNestedComplexFields = function()
+	{
+		let complexField = this.asc_GetCurrentComplexField();
+		return complexField instanceof AscWord.CComplexField && complexField.HasNestedFields();
 	};
 	asc_docs_api.prototype.asc_GetCurrentComplexField = function()
 	{
@@ -15662,6 +15731,9 @@ background-repeat: no-repeat;\
 	asc_docs_api.prototype['asc_GetReceptionsCount']                    = asc_docs_api.prototype.asc_GetReceptionsCount;
 	asc_docs_api.prototype['asc_GetMailMergeFieldsNameList']            = asc_docs_api.prototype.asc_GetMailMergeFieldsNameList;
 	asc_docs_api.prototype['asc_AddMailMergeField']                     = asc_docs_api.prototype.asc_AddMailMergeField;
+	asc_docs_api.prototype['asc_GetMailMergeRule']                      = asc_docs_api.prototype.asc_GetMailMergeRule;
+	asc_docs_api.prototype['asc_AddMailMergeRule']                      = asc_docs_api.prototype.asc_AddMailMergeRule;
+	asc_docs_api.prototype['asc_EditMailMergeRule']                     = asc_docs_api.prototype.asc_EditMailMergeRule;
 	asc_docs_api.prototype['asc_SetHighlightMailMergeFields']           = asc_docs_api.prototype.asc_SetHighlightMailMergeFields;
 	asc_docs_api.prototype['asc_PreviewMailMergeResult']                = asc_docs_api.prototype.asc_PreviewMailMergeResult;
 	asc_docs_api.prototype['asc_EndPreviewMailMergeResult']             = asc_docs_api.prototype.asc_EndPreviewMailMergeResult;
@@ -15821,6 +15893,7 @@ background-repeat: no-repeat;\
 	asc_docs_api.prototype['asc_AddComplexFieldWithInstruction']        = asc_docs_api.prototype.asc_AddComplexFieldWithInstruction;
 	asc_docs_api.prototype['asc_GetComplexFieldInstruction']            = asc_docs_api.prototype.asc_GetComplexFieldInstruction;
 	asc_docs_api.prototype['asc_EditComplexFieldInstruction']           = asc_docs_api.prototype.asc_EditComplexFieldInstruction;
+	asc_docs_api.prototype['asc_HasNestedComplexFields']                = asc_docs_api.prototype.asc_HasNestedComplexFields;
 	asc_docs_api.prototype['asc_GetCurrentComplexField']                = asc_docs_api.prototype.asc_GetCurrentComplexField;
 	asc_docs_api.prototype['asc_UpdateComplexField']                    = asc_docs_api.prototype.asc_UpdateComplexField;
 	asc_docs_api.prototype['asc_RemoveComplexField']                    = asc_docs_api.prototype.asc_RemoveComplexField;
