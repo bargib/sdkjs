@@ -78,6 +78,10 @@ $(function () {
 		assert.strictEqual(text(' MERGEFIELD Name \\* FirstCap ', 'anna smith'), 'Anna smith');
 		assert.strictEqual(text(' MERGEFIELD Name \\* Caps ', 'anna  smith-jensen'), 'Anna  Smith-jensen');
 		assert.strictEqual(text(' MERGEFIELD Name \\* caps ', 'anna'), 'Anna', 'the format is not case sensitive');
+		assert.strictEqual(text(' MERGEFIELD Name \\* Upper ', 'ßa straße'), 'ßA STRAßE', 'a letter without a single capital stays');
+		assert.strictEqual(text(' MERGEFIELD Name \\* Lower ', '\u039F\u0394\u039F\u03A3'), '\u03BF\u03B4\u03BF\u03C3', 'letter by letter');
+		assert.strictEqual(text(' MERGEFIELD Name \\* Caps ', 'ßa straße'), 'ßa Straße');
+		assert.strictEqual(text(' MERGEFIELD Name \\* FirstCap ', 'ßa straße'), 'ßa straße');
 		assert.strictEqual(text(' MERGEFIELD Name ', 'anna'), 'anna', 'no switches');
 	});
 

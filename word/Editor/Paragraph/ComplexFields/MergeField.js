@@ -106,12 +106,27 @@
 	 */
 	CFieldInstructionMERGEFIELD.prototype.GetMergedText = function(value, lcid)
 	{
+		return this.GetMergedValue(value, lcid).text;
+	};
+	/**
+	 * The merged text, and how its number is written
+	 * @param {*} value the value from the data source
+	 * @param {number} [lcid] the field's language
+	 * @returns {{text: string, culture: ?Object}} culture: the field's language for a number that it formats, DATA_CULTURE for
+	 * a number as it stands in the data source, and null for any other text, which is in the editor's language. The other
+	 * switches do not change it.
+	 */
+	CFieldInstructionMERGEFIELD.prototype.GetMergedValue = function(value, lcid)
+	{
 		let text = (undefined === value || null === value) ? "" : "" + value;
 		if (!text)
-			return "";
+			return {text : "", culture : null};
 
-		text = this.private_ApplyDateOrNumberFormat(text, lcid, "number" === typeof value ? value : undefined);
-		return this.TextBefore + applyTextFormat(text, this.TextFormat) + this.TextAfter;
+		let formatted = this.private_ApplyDateOrNumberFormat(text, lcid, "number" === typeof value ? value : undefined);
+		return {
+			text    : this.TextBefore + applyTextFormat(formatted.text, this.TextFormat) + this.TextAfter,
+			culture : formatted.culture
+		};
 	};
 	/**
 	 * Formats a value that is read as a date with \@, or as a number with \#. Other values stay as they are.
@@ -120,31 +135,31 @@
 	 * @param {string} text
 	 * @param {number} [lcid] the field's language
 	 * @param {number} [number] the value, when the data source gave a number and not a text
-	 * @returns {string}
+	 * @returns {{text: string, culture: ?Object}} culture: as GetMergedValue gives it
 	 */
 	CFieldInstructionMERGEFIELD.prototype.private_ApplyDateOrNumberFormat = function(text, lcid, number)
 	{
+		let unchanged = {text : text, culture : isDataNumber(text) ? DATA_CULTURE : null};
 		if (!this.DateFormat && !this.NumberFormat)
-			return text;
+			return unchanged;
 
 		let cultureInfo = (undefined !== lcid && AscCommon.g_aCultureInfos[lcid]) || AscCommon.g_oDefaultCultureInfo;
 		let parsed = AscCommon.g_oFormatParser.parse(text, AscCommon.g_oDefaultCultureInfo);
 
-		let format = null;
 		if (undefined === number)
 			number = parseNumber(text, parsed);
 
 		if (this.DateFormat && parsed && parsed.bDateTime)
 		{
-			format = AscCommon.oNumFormatCache.get(this.DateFormat, AscCommon.NumFormatType.WordFieldDate);
-			number = parsed.value;
+			let format = AscCommon.oNumFormatCache.get(this.DateFormat, AscCommon.NumFormatType.WordFieldDate);
+			return format ? {text : format.formatToWord(parsed.value, 15, cultureInfo), culture : null} : unchanged;
 		}
-		else if (this.NumberFormat && null !== number)
+		if (this.NumberFormat && null !== number)
 		{
-			format = AscCommon.oNumFormatCache.get(this.NumberFormat, AscCommon.NumFormatType.WordFieldNumeric);
+			let format = AscCommon.oNumFormatCache.get(this.NumberFormat, AscCommon.NumFormatType.WordFieldNumeric);
+			return format ? {text : format.formatToWord(number, 15, cultureInfo), culture : cultureInfo} : unchanged;
 		}
-
-		return format ? format.formatToWord(number, 15, cultureInfo) : text;
+		return unchanged;
 	};
 	CFieldInstructionMERGEFIELD.prototype.ToString = function()
 	{
@@ -180,16 +195,38 @@
 		"CAPS"     : "Caps"
 	};
 
+	/**
+	 * Changes the case of a text letter by letter and keeps its length: as in the proprietary editors a letter that has
+	 * no single letter in the other case, such as \u00DF, stays as it is
+	 * @param {string} text
+	 * @param {string} method toUpperCase or toLowerCase
+	 * @returns {string}
+	 */
+	function changeCase(text, method)
+	{
+		return text.split("").map(function(letter)
+		{
+			let other = letter[method]();
+			return 1 === other.length ? other : letter;
+		}).join("");
+	}
 	function applyTextFormat(text, format)
 	{
 		switch (format)
 		{
-			case "Upper": return text.toUpperCase();
-			case "Lower": return text.toLowerCase();
-			case "FirstCap": return text.charAt(0).toUpperCase() + text.slice(1);
-			case "Caps": return text.replace(/(^|\s)(\S)/g, function(match, space, letter) { return space + letter.toUpperCase(); });
+			case "Upper": return changeCase(text, "toUpperCase");
+			case "Lower": return changeCase(text, "toLowerCase");
+			case "FirstCap": return changeCase(text.charAt(0), "toUpperCase") + text.slice(1);
+			case "Caps": return text.replace(/(^|\s)(\S)/g, function(match, space, letter) { return space + changeCase(letter, "toUpperCase"); });
 		}
 		return text;
+	}
+
+	// How a number from the data source is written: a point as the decimal separator and no group separators
+	const DATA_CULTURE = {NumberGroupSeparator : "", NumberDecimalSeparator : "."};
+	function isDataNumber(text)
+	{
+		return /^\s*[-+]?\d+(\.\d+)?\s*$/.test(text);
 	}
 
 	/**
@@ -202,7 +239,7 @@
 	 */
 	function parseNumber(text, parsed)
 	{
-		if (/^\s*[-+]?\d+(\.\d+)?\s*$/.test(text))
+		if (isDataNumber(text))
 			return parseFloat(text);
 
 		return parsed && !parsed.bDateTime && "number" === typeof parsed.value ? parsed.value : null;
@@ -221,10 +258,362 @@
 		// The parser reads \" in quotes as a quotation mark and keeps every other backslash
 		return "\"" + text.replace(/"/g, "\\\"") + "\"";
 	}
+	//------------------------------------------------------IF field----------------------------------------------------
+	const QUOTES_OPEN  = "\"\u201C\u201D\u201E"; // a text can also stand in typographic quotation marks
+	const QUOTES_CLOSE = "\"\u201C\u201D";
+	const OPERATORS = {
+		"="  : function(a, b) { return a === b; },
+		"<>" : function(a, b) { return a !== b; },
+		"<"  : function(a, b) { return a < b; },
+		">"  : function(a, b) { return a > b; },
+		"<=" : function(a, b) { return a <= b; },
+		">=" : function(a, b) { return a >= b; }
+	};
+
 	/**
-	 * A mail merge field other than MERGEFIELD: IF, NEXT, NEXTIF, SKIPIF, MERGEREC, MERGESEQ or FILLIN. These are not
-	 * evaluated yet. Read as their own type they are not taken for cross-references, and updating them keeps their
-	 * result.
+	 * Reads the code of an IF field. The code comes in parts: its own text, and the values of the fields nested in it.
+	 * A value is read as one piece, so its spaces, quotation marks and wildcards are not taken for code. The code is
+	 * split as the proprietary editors do it: into texts in quotation marks, nested fields, and what stands between
+	 * spaces. So an operator has to stand on its own: 10>9 is one piece and no comparison.
+	 * @param {Array<string|{text: string, source: *}|{value: string, source: *, culture: ?Object}>} parts text of the
+	 * code, as a string or with the source that formats it, and the values of nested fields. culture: how the numbers
+	 * in the value are written, when that is not in the editor's language.
+	 * @constructor
+	 */
+	function CIfFieldCode(parts)
+	{
+		this.items         = [];
+		this.sources       = []; // for each item where its formatting comes from, if that is known
+		this.pos           = 0;
+		this.isMergeFormat = false;
+
+		for (let i = 0; i < parts.length; ++i)
+		{
+			let part = parts[i];
+			if ("string" !== typeof part && undefined !== part.value)
+			{
+				this.items.push(part);
+				this.sources.push(part.source);
+				continue;
+			}
+
+			let text = "string" === typeof part ? part : part.text;
+			for (let j = 0; j < text.length; ++j)
+			{
+				this.items.push(text.charAt(j));
+				this.sources.push(part.source);
+			}
+		}
+	}
+	CIfFieldCode.prototype.skipSpaces = function()
+	{
+		while (" " === this.items[this.pos] || "\t" === this.items[this.pos])
+			++this.pos;
+	};
+	/**
+	 * Reads the word that names the field
+	 * @returns {string} in upper case
+	 */
+	CIfFieldCode.prototype.readName = function()
+	{
+		this.skipSpaces();
+
+		let name = "";
+		while ("string" === typeof this.items[this.pos] && /[A-Za-z]/.test(this.items[this.pos]))
+			name += this.items[this.pos++];
+
+		return name.toUpperCase();
+	};
+	/**
+	 * Reads an expression or a text: in quotation marks, a nested field, or up to the next space, quotation mark or
+	 * nested field
+	 * @returns {?{text: string, pattern: string, isWildcard: boolean, isQuoted: boolean, isValue: boolean,
+	 * culture: ?Object, segments: Array<{text: string, source: *}>}} null at the end of the code. isValue: it holds
+	 * the value of a nested field. culture: that of the value, when all digits of the text are in it. segments:
+	 * the text in pieces, each with the source of its formatting.
+	 */
+	CIfFieldCode.prototype.readText = function()
+	{
+		this.skipSpaces();
+		if (this.pos >= this.items.length)
+			return null;
+
+		let result = {text : "", pattern : "", isWildcard : false, isQuoted : false, isValue : false, culture : null, segments : []};
+		let first  = this.items[this.pos];
+		if ("string" !== typeof first)
+		{
+			this.add(result, first, this.sources[this.pos++]);
+		}
+		else if (-1 !== QUOTES_OPEN.indexOf(first))
+		{
+			++this.pos;
+			result.isQuoted = true;
+			this.readQuoted(result, "\"" === first ? "\"" : QUOTES_CLOSE);
+		}
+		else
+		{
+			this.readUnquoted(result);
+		}
+		return result;
+	};
+	CIfFieldCode.prototype.readQuoted = function(result, close)
+	{
+		while (this.pos < this.items.length)
+		{
+			let item = this.items[this.pos++];
+
+			// \" is a quotation mark, as in the other field codes
+			if ("\\" === item && "\"" === this.items[this.pos])
+				item = this.items[this.pos++];
+			else if ("string" === typeof item && -1 !== close.indexOf(item))
+				return;
+
+			this.add(result, item, this.sources[this.pos - 1]);
+		}
+	};
+	CIfFieldCode.prototype.readUnquoted = function(result)
+	{
+		while (this.pos < this.items.length)
+		{
+			let item = this.items[this.pos];
+			if ("string" !== typeof item || " " === item || "\t" === item || -1 !== QUOTES_OPEN.indexOf(item))
+				return;
+
+			this.add(result, item, this.sources[this.pos++]);
+		}
+	};
+	/**
+	 * Adds a character of the code or the value of a nested field. Only the ? and * of the code are wildcards.
+	 */
+	CIfFieldCode.prototype.add = function(result, item, source)
+	{
+		let text = "string" === typeof item ? item : item.value;
+		let last = result.segments[result.segments.length - 1];
+		// The culture is that of the one piece with digits. A text without them, such as a unit, does not change it.
+		if (/\d/.test(text))
+			result.culture = !/\d/.test(result.text) && item.culture ? item.culture : null;
+
+		if (last && last.source === (source || null))
+			last.text += text;
+		else
+			result.segments.push({text : text, source : source || null});
+
+		if ("string" !== typeof item)
+		{
+			result.text    += item.value;
+			result.pattern += escapeRegExp(item.value);
+			result.isValue  = true;
+		}
+		else if ("*" === item || "?" === item)
+		{
+			result.text      += item;
+			result.pattern   += "*" === item ? "[\\s\\S]*" : "[\\s\\S]";
+			result.isWildcard = true;
+		}
+		else
+		{
+			result.text    += item;
+			result.pattern += escapeRegExp(item);
+		}
+	};
+	/**
+	 * @returns {?string} null when the next piece of the code is no operator
+	 */
+	CIfFieldCode.prototype.readOperator = function()
+	{
+		let item = this.readText();
+		return item && !item.isQuoted && !item.isValue && Object.prototype.hasOwnProperty.call(OPERATORS, item.text) ? item.text : null;
+	};
+	/**
+	 * Reads the text for a comparison that holds or does not hold. A switch starts with a backslash and is no text.
+	 * @returns {{text: string, segments: Array<{text: string, source: *}>}}
+	 */
+	CIfFieldCode.prototype.readResultText = function()
+	{
+		this.skipSpaces();
+		if ("\\" === this.items[this.pos])
+			return {text : "", segments : []};
+
+		return this.readText() || {text : "", segments : []};
+	};
+	/**
+	 * Reads the \* switches: the one that sets the case of the result, and MERGEFORMAT
+	 * @returns {string} Upper, Lower, FirstCap, Caps or an empty string
+	 */
+	CIfFieldCode.prototype.readTextFormat = function()
+	{
+		let format = "";
+		for (let item = this.readText(); item; item = this.readText())
+		{
+			if (0 !== item.text.indexOf("\\*"))
+				continue;
+
+			let name = item.text.length > 2 ? item : this.readText();
+			name = (name ? name.text : "").replace("\\*", "").toUpperCase();
+			if ("MERGEFORMAT" === name)
+				this.isMergeFormat = true;
+
+			format = TEXT_FORMATS[name] || format;
+		}
+		return format;
+	};
+
+	function escapeRegExp(text)
+	{
+		return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	}
+	/**
+	 * A number read as the proprietary editors read the numbers of a field code: with the decimal separator of the
+	 * language, and with its group separator only between groups of three digits. In Danish "1.000" is 1000, "1,5" is
+	 * 1.5 and "1.5" is no number. A unit or another text can follow, as in "1.000 kg" and "10a", but no digits and no
+	 * operators: "10-12" and "10%" are no numbers.
+	 * @param {string} text
+	 * @param {{NumberGroupSeparator: string, NumberDecimalSeparator: string}} [culture] the editor's language without it
+	 * @returns {?number}
+	 */
+	function parseLocalNumber(text, culture)
+	{
+		culture = culture || AscCommon.g_oDefaultCultureInfo;
+		let group   = escapeRegExp(culture.NumberGroupSeparator);
+		let decimal = escapeRegExp(culture.NumberDecimalSeparator);
+		let match   = new RegExp("^\\s*([-+]?)(\\d+|\\d{1,3}(?:" + group + "\\d{3})+)(?:" + decimal + "(\\d+))?[^\\d+\\-*/%^]*$").exec(text);
+		if (!match)
+			return null;
+
+		return parseFloat(match[1] + match[2].split(culture.NumberGroupSeparator).join("") + "." + (match[3] || "0"));
+	}
+	/**
+	 * The number that an expression stands for. What is written in the code is in the editor's language; the value of
+	 * a nested field can be written in another way, such as one from the data source.
+	 * @param {{text: string, isQuoted: boolean, isWildcard: boolean, culture: ?Object}} expression
+	 * @returns {?number}
+	 */
+	function toNumber(expression)
+	{
+		// Outside quotation marks an asterisk after a number is no wildcard: 1* is 1
+		let text   = !expression.isQuoted && expression.isWildcard ? expression.text.replace(/\*+$/, "") : expression.text;
+		let number = expression.culture ? parseLocalNumber(text, expression.culture) : null;
+		return null !== number ? number : parseLocalNumber(text);
+	}
+	/**
+	 * The order of two texts in the editor's language, with lower case before upper case. An engine without language
+	 * support, such as the one of the document builder, orders by the letters first and then puts lower case first.
+	 * @returns {number} negative, zero or positive
+	 */
+	function compareTexts(a, b)
+	{
+		if ("undefined" !== typeof Intl && Intl.Collator)
+		{
+			try
+			{
+				return new Intl.Collator(AscCommon.g_oDefaultCultureInfo.Name, {"caseFirst" : "lower"}).compare(a, b);
+			}
+			catch (e)
+			{
+				// A language that the engine does not know: the order below
+			}
+		}
+
+		let lowerA = a.toLowerCase();
+		let lowerB = b.toLowerCase();
+		if (lowerA !== lowerB)
+			return lowerA < lowerB ? -1 : 1;
+
+		return a === b ? 0 : (a > b ? -1 : 1);
+	}
+	/**
+	 * Whether the comparison of an IF field holds, as the proprietary editors decide it. The first expression decides
+	 * how: a number outside quotation marks is compared as a number, and then the second expression is read as a
+	 * number too. Everything else is compared as text: with = and <> exactly, upper and lower case kept apart, and
+	 * with the wildcards ? and * in the second text; with the other operators in the order of the language.
+	 */
+	function compareIf(left, operator, right)
+	{
+		let a = left.isQuoted ? null : toNumber(left);
+		let b = null !== a ? toNumber(right) : null;
+		if (null !== b)
+			return OPERATORS[operator](a, b);
+
+		if ("=" === operator || "<>" === operator)
+		{
+			let isEqual = right.isWildcard ? new RegExp("^" + right.pattern + "$").test(left.text) : left.text === right.text;
+			return isEqual === ("=" === operator);
+		}
+
+		return OPERATORS[operator](compareTexts(left.text, right.text), 0);
+	}
+	/**
+	 * Reads the comparison that the code of a field starts with: the name of the field, two expressions and the
+	 * operator between them
+	 * @param {CIfFieldCode} code
+	 * @param {string} name the name of the field, in upper case
+	 * @returns {?boolean} whether the comparison holds; null when the code is that of another field or no comparison
+	 * that can be read
+	 */
+	function readComparison(code, name)
+	{
+		if (name !== code.readName())
+			return null;
+
+		let left     = code.readText();
+		let operator = code.readOperator();
+		let right    = code.readText();
+		return left && operator && right ? compareIf(left, operator, right) : null;
+	}
+	/**
+	 * Whether the comparison of a NEXTIF or SKIPIF field holds. It is read and decided as that of an IF field.
+	 * @param {Array<string|{text: string, source: *}|{value: string, source: *}>} parts the code in order: its text,
+	 * and the values of the fields nested in it
+	 * @param {string} name NEXTIF or SKIPIF
+	 * @returns {?boolean} null when the code is that of another field or no comparison that can be read
+	 */
+	function calculateFieldComparison(parts, name)
+	{
+		return readComparison(new CIfFieldCode(parts), name);
+	}
+	/**
+	 * The pieces of a text after its case is changed, which keeps its length
+	 */
+	function formatSegments(segments, text)
+	{
+		let pos = 0;
+		return segments.map(function(segment)
+		{
+			pos += segment.text.length;
+			return {text : text.substring(pos - segment.text.length, pos), source : segment.source};
+		});
+	}
+	/**
+	 * The result of an IF field in a mail merge: the text for a comparison that holds, or the text for one that does
+	 * not, with the case switch of the field applied. As in the proprietary editors the result is formatted like that
+	 * text in the code, piece by piece, unless the field has the MERGEFORMAT switch, which keeps the formatting of
+	 * its result.
+	 * @param {Array<string|{text: string, source: *}|{value: string, source: *}>} parts the code in order: its text,
+	 * and the values of the fields nested in it
+	 * @returns {?{text: string, segments: ?Array<{text: string, source: *}>, culture: ?Object}} null when the code is
+	 * no comparison that can be read. segments: the text in pieces with the sources of their formatting, as given with
+	 * the parts; null to keep the formatting of the result. culture: that of a nested field, when all digits of the
+	 * text are in its value.
+	 */
+	function calculateIfField(parts)
+	{
+		let code  = new CIfFieldCode(parts);
+		let holds = readComparison(code, "IF");
+		if (null === holds)
+			return null;
+
+		let trueText  = code.readResultText();
+		let falseText = code.readResultText();
+		let chosen    = holds ? trueText : falseText;
+		let text      = applyTextFormat(chosen.text, code.readTextFormat());
+		let hasSource = chosen.segments.some(function(segment) { return null !== segment.source; });
+		return {text : text, segments : !code.isMergeFormat && hasSource ? formatSegments(chosen.segments, text) : null, culture : chosen.culture || null};
+	}
+
+	/**
+	 * A mail merge field other than MERGEFIELD: IF, NEXT, NEXTIF, SKIPIF, MERGEREC, MERGESEQ or FILLIN. Read as their
+	 * own type they are not taken for cross-references, and updating them keeps their result. The mail merge fills IF,
+	 * MERGEREC and MERGESEQ and follows NEXT, NEXTIF and SKIPIF; FILLIN is not evaluated.
 	 * @constructor
 	 * @extends AscWord.FieldInstructionBase
 	 * @param {number} type
@@ -245,5 +634,7 @@
 	window['AscWord'].CFieldInstructionMERGEFIELD = CFieldInstructionMERGEFIELD;
 	window['AscWord'].CFieldInstructionOtherMailMergeField = CFieldInstructionOtherMailMergeField;
 	window['AscWord'].quoteFieldArgument = quote;
+	window['AscWord'].calculateIfField = calculateIfField;
+	window['AscWord'].calculateFieldComparison = calculateFieldComparison;
 	
 })(window);

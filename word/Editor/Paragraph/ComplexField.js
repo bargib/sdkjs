@@ -549,7 +549,7 @@ ParaInstrText.prototype.GetRun = function()
 };
 ParaInstrText.prototype.GetValue = function()
 {
-	return String.fromCharCode(this.Value);
+	return AscCommon.encodeSurrogateChar(this.Value);
 };
 ParaInstrText.prototype.GetCodePoint = function()
 {
@@ -587,6 +587,7 @@ function CComplexField(logicDocument)
 	this.InstructionLineSrc = "";
 	this.InstructionCF      = [];
 	this.InstructionItems   = [];
+	this.InstructionParts   = []; // the code in order: its characters and the fields nested in it
 
 	this.StartUpdate = false;
 
@@ -622,12 +623,25 @@ CComplexField.prototype.SetInstruction = function(oParaInstr)
 	this.InstructionLine += oParaInstr.GetValue();
 	this.InstructionLineSrc += oParaInstr.GetValue();
 	this.InstructionItems.push(oParaInstr);
+
+	this.InstructionParts.push(oParaInstr);
 };
 CComplexField.prototype.SetInstructionCF = function(oCF)
 {
 	this.InstructionLine += " \\& ";
 	this.InstructionLineSrc +=  " \\& ";
 	this.InstructionCF.push(oCF);
+	this.InstructionParts.push(oCF);
+};
+/**
+ * The code of the field in order: its characters, and the fields nested in it. Unlike the instruction line it has
+ * no spaces added around a nested field, so a text such as "Dear { MERGEFIELD Name }!" can be put together exactly,
+ * and each character still knows the run that formats it.
+ * @returns {Array<AscWord.ParaInstrText|CComplexField>}
+ */
+CComplexField.prototype.GetInstructionParts = function()
+{
+	return this.InstructionParts;
 };
 CComplexField.prototype.SetInstructionLine = function(sLine)
 {
@@ -661,6 +675,7 @@ CComplexField.prototype.SetBeginChar = function(oChar)
 	this.InstructionLineSrc = "";
 	this.InstructionCF      = [];
 	this.InstructionItems   = [];
+	this.InstructionParts   = [];
 };
 CComplexField.prototype.SetEndChar = function(oChar)
 {
@@ -1999,9 +2014,11 @@ CComplexField.prototype.RemoveField = function()
  * Only a field that begins and ends in the same paragraph element is replaced.
  * @param {string} text
  * @param {boolean} [isCode] the field is in the code of another field, so the text becomes part of that code
+ * @param {Array<{text: string, run: ?AscWord.ParaRun}>} [segments] the text in pieces, each with a run whose
+ * formatting it takes instead of that of the result
  * @returns {boolean} whether the field was replaced
  */
-CComplexField.prototype.ReplaceWithText = function(text, isCode)
+CComplexField.prototype.ReplaceWithText = function(text, isCode, segments)
 {
 	let beginRun = this.BeginChar ? this.BeginChar.GetRun() : null;
 	let endRun   = this.EndChar ? this.EndChar.GetRun() : null;
@@ -2017,12 +2034,9 @@ CComplexField.prototype.ReplaceWithText = function(text, isCode)
 		|| beginPos > endPos || (beginPos === endPos && beginIndex > endIndex))
 		return false;
 
-	let run = new AscWord.ParaRun(beginRun.GetParagraph(), false);
-	run.Set_Pr(this.private_GetResultRun(parent).Pr.Copy());
+	let runs = this.private_CreateTextRuns(parent, isCode ? "" : text, isCode ? null : segments);
 	if (isCode)
-		run.AddInstrText(text);
-	else
-		run.AddText(text);
+		runs[0].AddInstrText(text);
 
 	// Split off what comes before and after the field, so that it fills whole runs
 	if (endIndex + 1 < endRun.Content.length)
@@ -2036,17 +2050,46 @@ CComplexField.prototype.ReplaceWithText = function(text, isCode)
 	}
 
 	parent.Remove_FromContent(beginPos, endPos - beginPos + 1);
-	parent.Add_ToContent(beginPos, run);
+	runs.forEach(function(run, index)
+	{
+		parent.Add_ToContent(beginPos + index, run);
+	});
 	return true;
+};
+/**
+ * The runs for a text that takes the place of the field or of its result: one run with the formatting of the
+ * result, or one run for each piece of the text with the formatting of the run given for it
+ * @param parent the element that holds the field
+ * @param {string} text
+ * @param {?Array<{text: string, run: ?AscWord.ParaRun}>} segments
+ * @returns {AscWord.ParaRun[]}
+ */
+CComplexField.prototype.private_CreateTextRuns = function(parent, text, segments)
+{
+	if (!segments || 0 === segments.length)
+		segments = [{text : text, run : null}];
+
+	let paragraph = this.BeginChar.GetRun().GetParagraph();
+	let resultRun = this.private_GetResultRun(parent);
+	return segments.map(function(segment)
+	{
+		let run = new AscWord.ParaRun(paragraph, false);
+		run.Set_Pr((segment.run || resultRun).Pr.Copy());
+		run.AddText(segment.text);
+		return run;
+	});
 };
 /**
  * Shows the text as the field's result, as in the preview of a mail merge, and keeps the result for RestorePreview.
  * The field itself stays. The caller turns off the history and the clean-up of deleted content: the result is
  * only moved out. Only a result that lies in one paragraph element and holds no other field is shown.
  * @param {string} text
+ * @param {Array<{text: string, run: ?AscWord.ParaRun}>} [segments] the text in pieces, each with a run whose
+ * formatting it takes instead of that of the result. They apply when the separator and the end of the field are in
+ * different runs, as they are in files; a result that shares its run with them keeps the formatting of that run.
  * @returns {boolean} whether the text is shown
  */
-CComplexField.prototype.ShowPreviewText = function(text)
+CComplexField.prototype.ShowPreviewText = function(text, segments)
 {
 	let separateRun = this.SeparateChar ? this.SeparateChar.GetRun() : null;
 	let endRun      = this.EndChar ? this.EndChar.GetRun() : null;
@@ -2084,15 +2127,16 @@ CComplexField.prototype.ShowPreviewText = function(text)
 	if (!isPlain)
 		return false;
 
-	let run = new AscWord.ParaRun(separateRun.GetParagraph(), false);
-	run.Set_Pr(this.private_GetResultRun(parent).Pr.Copy());
-	run.AddText(text);
+	let runs = this.private_CreateTextRuns(parent, text, segments);
 
 	separateRun.RemoveFromContent(separateIndex + 1, tail.length);
 	endRun.RemoveFromContent(0, head.length);
 	parent.Remove_FromContent(separatePos + 1, middle.length);
-	parent.Add_ToContent(separatePos + 1, run);
-	this.PreviewState = {run : run, tail : tail, middle : middle, head : head};
+	runs.forEach(function(run, index)
+	{
+		parent.Add_ToContent(separatePos + 1 + index, run);
+	});
+	this.PreviewState = {runs : runs, tail : tail, middle : middle, head : head};
 	return true;
 };
 /**
@@ -2106,9 +2150,9 @@ CComplexField.prototype.RestorePreview = function()
 	if (!state)
 		return;
 
-	let run = state.run;
 	if (state.items)
 	{
+		let run = state.run;
 		let separateIndex = run.GetElementPosition(this.SeparateChar);
 		run.RemoveFromContent(separateIndex + 1, run.GetElementPosition(this.EndChar) - separateIndex - 1);
 		state.items.forEach(function(item, index)
@@ -2118,9 +2162,9 @@ CComplexField.prototype.RestorePreview = function()
 		return;
 	}
 
-	let parent = run.GetParent();
-	let pos    = run.GetPosInParent(parent);
-	parent.Remove_FromContent(pos, 1);
+	let parent = state.runs[0].GetParent();
+	let pos    = state.runs[0].GetPosInParent(parent);
+	parent.Remove_FromContent(pos, state.runs.length);
 	state.middle.forEach(function(element, index)
 	{
 		parent.Add_ToContent(pos + index, element);
@@ -2156,10 +2200,54 @@ CComplexField.prototype.private_IsPlainResult = function(items)
  */
 CComplexField.prototype.GetResultLang = function()
 {
+	let run = this.GetResultRun();
+	return run && run.GetParagraph() ? run.Get_CompiledPr(false).Lang.Val : undefined;
+};
+/**
+ * The run that formats the result of the field
+ * @returns {?AscWord.ParaRun}
+ */
+CComplexField.prototype.GetResultRun = function()
+{
 	let beginRun = this.BeginChar ? this.BeginChar.GetRun() : null;
 	let parent   = beginRun ? beginRun.GetParent() : null;
-	let run      = parent ? this.private_GetResultRun(parent) : beginRun;
-	return run && run.GetParagraph() ? run.Get_CompiledPr(false).Lang.Val : undefined;
+	return parent ? this.private_GetResultRun(parent) : beginRun;
+};
+/**
+ * The text of the field's result as it stands in the document. It is read without a selection, so also in a document
+ * that is not shown. Only a result that lies in one paragraph element is read.
+ * @returns {string}
+ */
+CComplexField.prototype.GetResultText = function()
+{
+	let separateRun = this.SeparateChar ? this.SeparateChar.GetRun() : null;
+	let endRun      = this.EndChar ? this.EndChar.GetRun() : null;
+	let parent      = separateRun ? separateRun.GetParent() : null;
+	if (!endRun || !parent || parent !== endRun.GetParent())
+		return "";
+
+	let separatePos = separateRun.GetPosInParent(parent);
+	let endPos      = endRun.GetPosInParent(parent);
+	let text        = "";
+	for (let pos = separatePos; -1 !== separatePos && pos <= endPos; ++pos)
+	{
+		let run = parent.Content[pos];
+		if (!(run instanceof AscWord.ParaRun))
+			continue;
+
+		let from = run === separateRun ? run.GetElementPosition(this.SeparateChar) + 1 : 0;
+		let to   = run === endRun ? run.GetElementPosition(this.EndChar) : run.Content.length;
+		for (let index = from; index < to; ++index)
+			text += this.private_GetResultItemText(run.Content[index]);
+	}
+	return text;
+};
+CComplexField.prototype.private_GetResultItemText = function(item)
+{
+	if (para_Text === item.Type || para_Space === item.Type)
+		return AscCommon.encodeSurrogateChar(item.GetCodePoint());
+
+	return para_Tab === item.Type ? "\t" : "";
 };
 /**
  * The run where the result starts: after the separator, often in the next run
@@ -2248,6 +2336,7 @@ CComplexField.prototype.ChangeInstruction = function(sNewInstruction)
 	this.InstructionLineSrc = sNewInstruction;
 	this.InstructionCF      = [];
 	this.InstructionItems   = items;
+	this.InstructionParts   = items.slice();
 	this.private_UpdateInstruction();
 };
 CComplexField.prototype.CheckType = function(type)
