@@ -2853,9 +2853,16 @@
 	// font: there, a different panose or missing ranges can outweigh a name.
 	function CFontReplacements()
 	{
-		// name in lower case => installed font
+		// key of the missing font => installed font
 		this.Fonts = new Map();
 	}
+
+	// The same comparison as in allfontsgen, which skips a pair if the first font is installed: case (A-Z),
+	// spaces, dashes and commas are ignored. See core's CFontListNamePicker::IsEqualsFontsAdvanced.
+	CFontReplacements.prototype.GetKey = function(name)
+	{
+		return name.replace(/[-, ]/g, "").replace(/[A-Z]/g, letter => letter.toLowerCase());
+	};
 
 	// allfontsgen writes the pairs [missing font, font to use] to AllFonts.js. It leaves out the pairs
 	// where the first font is installed or the second one is not.
@@ -2867,17 +2874,17 @@
 			return;
 
 		// the symbols of these fonts are mapped to the glyphs of a certain font
-		const symbolFonts = Object.keys(changeGlyphsMap).map(name => name.toLowerCase());
+		const symbolFonts = Object.keys(changeGlyphsMap).map(this.GetKey);
 		for (let i = 0; i < pairs.length; i++)
 		{
-			const name = pairs[i][0].toLowerCase();
-			if (!symbolFonts.includes(name))
-				this.Fonts.set(name, pairs[i][1]);
+			const key = this.GetKey(pairs[i][0]);
+			if (!symbolFonts.includes(key))
+				this.Fonts.set(key, pairs[i][1]);
 		}
 	};
 	CFontReplacements.prototype.Get = function(name)
 	{
-		return this.Fonts.get(name.toLowerCase()) || name;
+		return this.Fonts.get(this.GetKey(name)) || name;
 	};
 
 	function CApplicationFonts()

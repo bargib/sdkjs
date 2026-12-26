@@ -45,9 +45,28 @@ $(function ()
 
 		assert.strictEqual(pick("Consolas"), "Liberation Mono", "replaced");
 		assert.strictEqual(pick("CONSOLAS"), "Liberation Mono", "case is ignored");
-		assert.strictEqual(pick("ærø"), "Lato", "also for letters outside ASCII");
+		assert.strictEqual(pick("Ærø"), "Lato", "letters outside ASCII");
 		assert.strictEqual(pick("Consolas Condensed"), "Consolas Condensed", "only the whole name counts");
 		assert.strictEqual(pick("Liberation Mono"), "Liberation Mono", "other fonts are untouched");
+	});
+
+	// The same names are in the tests of core (DesktopEditor/fontengine/test/test.cpp) and server
+	// (tests/unit/fontReplacements.tests.js): all three must agree on what the same font is.
+	QUnit.test("Names are compared like in core and server", function (assert)
+	{
+		function isSame(name1, name2)
+		{
+			app.InitReplacements([[name1, "Lato"]]);
+			return pick(name2) === "Lato";
+		}
+		assert.true(isSame("Garamond", "GARAMOND"), "case");
+		assert.true(isSame("Times New Roman", "TimesNewRoman"), "spaces");
+		assert.true(isSame("TimesNewRoman", "Times New Roman"), "spaces, the other way round");
+		assert.true(isSame("Century Gothic", "Century-Gothic"), "dashes");
+		assert.true(isSame("Arial Narrow", "Arial,Narrow"), "commas");
+		assert.false(isSame("Arial", "Arial Narrow"), "part of a name");
+		assert.false(isSame("Arial Narrow", "Arial_Narrow"), "other characters");
+		assert.false(isSame("Ærø", "ærø"), "case outside A-Z");
 	});
 
 	QUnit.test("The result is what the document's text is drawn with", function (assert)
