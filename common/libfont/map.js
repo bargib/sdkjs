@@ -2849,6 +2849,35 @@
 		}
 	};
 
+	// Fonts chosen by the administrator for missing fonts. They come before the search for the closest
+	// font: there, a different panose or missing ranges can outweigh a name.
+	function CFontReplacements()
+	{
+		// name in lower case => installed font
+		this.Fonts = new Map();
+	}
+
+	// allfontsgen writes the pairs [missing font, font to use] to AllFonts.js. It leaves out the pairs
+	// where the first font is installed or the second one is not.
+	CFontReplacements.prototype.Init = function(pairs, changeGlyphsMap)
+	{
+		this.Fonts.clear();
+
+		if (!Array.isArray(pairs))
+			return;
+
+		for (let i = 0; i < pairs.length; i++)
+		{
+			// the symbols of these fonts are mapped to the glyphs of a certain font
+			if (!changeGlyphsMap[pairs[i][0]])
+				this.Fonts.set(pairs[i][0].toLowerCase(), pairs[i][1]);
+		}
+	};
+	CFontReplacements.prototype.Get = function(name)
+	{
+		return this.Fonts.get(name.toLowerCase()) || name;
+	};
+
 	function CApplicationFonts()
 	{
 		this.FontPickerMap = {};
@@ -2859,15 +2888,24 @@
 
 		this.NameToInterface = {};
 
+		this.Replacements = new CFontReplacements();
+
 		this.Init = function()
 		{
 			this.g_fontDictionary.Init();
 			this.g_fontSelections.Init();
+			this.InitReplacements(window["__fonts_replacements"]);
 
 			var oSelect = new CFontSelectFormat();
 			oSelect.wsName = "Arial";
 
 			this.DefaultIndex = this.g_fontDictionary.GetFontIndex(oSelect, this.g_fontSelections.List, undefined);
+		};
+
+		this.InitReplacements = function(pairs)
+		{
+			this.Replacements.Init(pairs, this.g_fontDictionary.ChangeGlyphsMap);
+			this.FontPickerMap = {};
 		};
 
 		this.LoadFontWithEmbed = function(name, font_loader, fontManager, fEmSize, lStyle, dHorDpi, dVerDpi, transform, objDst)
@@ -2947,7 +2985,7 @@
 			else
 			{
 				var oSelect = new CFontSelectFormat();
-				oSelect.wsName = name;
+				oSelect.wsName = this.Replacements.Get(name);
 				oSelect.bItalic = false;
 				oSelect.bBold = false;
 
@@ -2967,7 +3005,7 @@
 			else
 			{
 				var oSelect = new CFontSelectFormat();
-				oSelect.wsName = name;
+				oSelect.wsName = this.Replacements.Get(name);
 
 				var _font = this.GetFontIndex(oSelect, true);
 				this.FontPickerMap[name] = _font;

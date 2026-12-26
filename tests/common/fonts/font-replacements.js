@@ -1,0 +1,85 @@
+/**
+ * SPDX-FileCopyrightText: 2026 Euro-Office contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+"use strict";
+
+// The administrator's font replacements: allfontsgen writes them to AllFonts.js as
+// window["__fonts_replacements"], see core's DesktopEditor/fontengine/FontReplacements.h.
+$(function ()
+{
+	const app = AscFonts.g_fontApplication;
+
+	// Records the name the search for the closest font is asked for, instead of searching
+	function pick(name)
+	{
+		const original = app.GetFontIndex;
+		let requested;
+		app.GetFontIndex = function (select)
+		{
+			requested = select.wsName;
+			return {m_wsFontName: requested};
+		};
+		try
+		{
+			app.GetFontFileWeb(name, 0);
+		}
+		finally
+		{
+			app.GetFontIndex = original;
+		}
+		return requested;
+	}
+
+	QUnit.module("Font replacements", {
+		afterEach: function ()
+		{
+			app.InitReplacements(undefined);
+		}
+	});
+
+	QUnit.test("The search gets the replacement instead of the missing font", function (assert)
+	{
+		app.InitReplacements([["Consolas", "Liberation Mono"], ["Ærø", "Lato"]]);
+
+		assert.strictEqual(pick("Consolas"), "Liberation Mono", "replaced");
+		assert.strictEqual(pick("CONSOLAS"), "Liberation Mono", "case is ignored");
+		assert.strictEqual(pick("ærø"), "Lato", "also for letters outside ASCII");
+		assert.strictEqual(pick("Consolas Condensed"), "Consolas Condensed", "only the whole name counts");
+		assert.strictEqual(pick("Liberation Mono"), "Liberation Mono", "other fonts are untouched");
+	});
+
+	QUnit.test("The result is what the document's text is drawn with", function (assert)
+	{
+		app.InitReplacements([["Consolas", "Liberation Mono"]]);
+		const original = app.GetFontIndex;
+		app.GetFontIndex = function (select)
+		{
+			return {m_wsFontName: select.wsName};
+		};
+		const info = {};
+		assert.strictEqual(app.GetFontInfoName("Consolas", info), "Liberation Mono", "name of the drawn font");
+		assert.strictEqual(info.Name, "Liberation Mono", "and in the info for the glyphs");
+		assert.strictEqual(app.GetFontFile("Consolas", 1).m_wsFontName, "Liberation Mono", "the lookup with a style agrees");
+		app.GetFontIndex = original;
+	});
+
+	QUnit.test("A new list replaces the old one and its cached fonts", function (assert)
+	{
+		app.InitReplacements([["Consolas", "Liberation Mono"]]);
+		assert.strictEqual(pick("Consolas"), "Liberation Mono", "first list");
+		app.InitReplacements([["Consolas", "Cousine"]]);
+		assert.strictEqual(pick("Consolas"), "Cousine", "second list");
+		app.InitReplacements(undefined);
+		assert.strictEqual(pick("Consolas"), "Consolas", "an older AllFonts.js has no list");
+	});
+
+	QUnit.test("Symbol fonts keep their own glyph mapping", function (assert)
+	{
+		app.InitReplacements([["Symbol", "Lato"], ["Wingdings", "Lato"]]);
+
+		assert.strictEqual(pick("Symbol"), "Symbol", "Symbol is not replaced");
+		assert.strictEqual(pick("Wingdings"), "Wingdings", "Wingdings is not replaced");
+	});
+});
