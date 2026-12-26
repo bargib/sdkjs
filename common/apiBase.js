@@ -2640,6 +2640,8 @@
 				if (c_oAscError.ID.No !== error)
 				{
 					t.endInsertDocumentUrls();
+					// Otherwise the next saved file would be read as mail merge recipients
+					t.mailMergeFileData = null;
 					t.sendEvent('asc_onError', options.errorDirect || error, c_oAscError.Level.NoCritical);
 				}
 				if (actionType)
