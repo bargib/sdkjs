@@ -64,6 +64,8 @@ $(function ()
 		assert.true(isSame("TimesNewRoman", "Times New Roman"), "spaces, the other way round");
 		assert.true(isSame("Century Gothic", "Century-Gothic"), "dashes");
 		assert.true(isSame("Arial Narrow", "Arial,Narrow"), "commas");
+		assert.true(isSame("Arial", "Arial-"), "a dash at the end");
+		assert.true(isSame("Arial,", "Arial"), "a comma at the end");
 		assert.false(isSame("Arial", "Arial Narrow"), "part of a name");
 		assert.false(isSame("Arial Narrow", "Arial_Narrow"), "other characters");
 		assert.false(isSame("Ærø", "ærø"), "case outside A-Z");
