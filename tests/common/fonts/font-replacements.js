@@ -81,5 +81,10 @@ $(function ()
 
 		assert.strictEqual(pick("Symbol"), "Symbol", "Symbol is not replaced");
 		assert.strictEqual(pick("Wingdings"), "Wingdings", "Wingdings is not replaced");
+
+		app.InitReplacements([["symbol", "Lato"], ["WINGDINGS", "Lato"]]);
+
+		assert.strictEqual(pick("Symbol"), "Symbol", "also if the list has another case");
+		assert.strictEqual(pick("Wingdings"), "Wingdings", "for both fonts");
 	});
 });

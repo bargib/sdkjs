@@ -2866,11 +2866,13 @@
 		if (!Array.isArray(pairs))
 			return;
 
+		// the symbols of these fonts are mapped to the glyphs of a certain font
+		const symbolFonts = Object.keys(changeGlyphsMap).map(name => name.toLowerCase());
 		for (let i = 0; i < pairs.length; i++)
 		{
-			// the symbols of these fonts are mapped to the glyphs of a certain font
-			if (!changeGlyphsMap[pairs[i][0]])
-				this.Fonts.set(pairs[i][0].toLowerCase(), pairs[i][1]);
+			const name = pairs[i][0].toLowerCase();
+			if (!symbolFonts.includes(name))
+				this.Fonts.set(name, pairs[i][1]);
 		}
 	};
 	CFontReplacements.prototype.Get = function(name)
