@@ -2849,6 +2849,44 @@
 		}
 	};
 
+	// Fonts chosen by the administrator for missing fonts. They come before the search for the closest
+	// font: there, a different panose or missing ranges can outweigh a name.
+	function CFontReplacements()
+	{
+		// key of the missing font => installed font
+		this.Fonts = new Map();
+	}
+
+	// The same comparison as in allfontsgen, which skips a pair if the first font is installed: the case of
+	// Latin letters (up to U+017F), spaces, dashes and commas are ignored. See core's FontReplacements.h.
+	CFontReplacements.prototype.GetKey = function(name)
+	{
+		return name.replace(/[-, ]/g, "").replace(/[A-Z\u00C0-\u012F\u0131-\u017F]/g, letter => letter.toLowerCase());
+	};
+
+	// allfontsgen writes the pairs [missing font, font to use] to AllFonts.js. It leaves out the pairs
+	// where the first font is installed or the second one is not.
+	CFontReplacements.prototype.Init = function(pairs, changeGlyphsMap)
+	{
+		this.Fonts.clear();
+
+		if (!Array.isArray(pairs))
+			return;
+
+		// the symbols of these fonts are mapped to the glyphs of a certain font
+		const symbolFonts = Object.keys(changeGlyphsMap).map(this.GetKey);
+		for (let i = 0; i < pairs.length; i++)
+		{
+			const key = this.GetKey(pairs[i][0]);
+			if (!symbolFonts.includes(key))
+				this.Fonts.set(key, pairs[i][1]);
+		}
+	};
+	CFontReplacements.prototype.Get = function(name)
+	{
+		return this.Fonts.get(this.GetKey(name)) || name;
+	};
+
 	function CApplicationFonts()
 	{
 		this.FontPickerMap = {};
@@ -2859,15 +2897,24 @@
 
 		this.NameToInterface = {};
 
+		this.Replacements = new CFontReplacements();
+
 		this.Init = function()
 		{
 			this.g_fontDictionary.Init();
 			this.g_fontSelections.Init();
+			this.InitReplacements(window["__fonts_replacements"]);
 
 			var oSelect = new CFontSelectFormat();
 			oSelect.wsName = "Arial";
 
 			this.DefaultIndex = this.g_fontDictionary.GetFontIndex(oSelect, this.g_fontSelections.List, undefined);
+		};
+
+		this.InitReplacements = function(pairs)
+		{
+			this.Replacements.Init(pairs, this.g_fontDictionary.ChangeGlyphsMap);
+			this.FontPickerMap = {};
 		};
 
 		this.LoadFontWithEmbed = function(name, font_loader, fontManager, fEmSize, lStyle, dHorDpi, dVerDpi, transform, objDst)
@@ -2947,7 +2994,7 @@
 			else
 			{
 				var oSelect = new CFontSelectFormat();
-				oSelect.wsName = name;
+				oSelect.wsName = this.Replacements.Get(name);
 				oSelect.bItalic = false;
 				oSelect.bBold = false;
 
@@ -2967,7 +3014,7 @@
 			else
 			{
 				var oSelect = new CFontSelectFormat();
-				oSelect.wsName = name;
+				oSelect.wsName = this.Replacements.Get(name);
 
 				var _font = this.GetFontIndex(oSelect, true);
 				this.FontPickerMap[name] = _font;
