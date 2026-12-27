@@ -7123,12 +7123,24 @@ CStyle.prototype.GetParaPr = function()
 	return this.ParaPr;
 };
 /**
+ * Whether the document hides this style from the user. A style that is only hidden until it is used
+ * (semiHidden with unhideWhenUsed) does not count: many files have unused headings like that.
+ * @returns {boolean}
+ */
+CStyle.prototype.IsAlwaysHidden = function()
+{
+	return true === this.semiHidden && true !== this.unhideWhenUsed;
+};
+/**
  * Whether to show this style in the top panel
  * @param {CStyles} oStyles
  * @returns {boolean}
  */
 CStyle.prototype.IsExpressStyle = function(oStyles)
 {
+	if (this.IsAlwaysHidden())
+		return false;
+
 	if (true === this.qFormat)
 		return true;
 
