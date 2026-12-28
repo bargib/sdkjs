@@ -147,6 +147,7 @@ const allTests = [
 	'word/api/textInput.html',
 	'word/pageless/pageless.html',
 	'word/header-footer-page/header-footer-page.html',
+	'word/styles/builtInStylesWrite.html',
 	'word/styles/displayStyle.html',
 	'word/styles/hiddenStyles.html',
 	'word/styles/latentStyles.html',

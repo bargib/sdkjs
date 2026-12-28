@@ -7271,6 +7271,7 @@ function CStyles(bCreateDefault)
 {
 	this.ValidDefaultEastAsiaFont = false;
 	this.LatentStyles = null; // AscWord.LatentStyles of the opened document, only kept to write it back
+	this.DocumentStyles = {}; // Ids of the styles that were in the opened document
 
     if (bCreateDefault !== false)
     {
@@ -7991,6 +7992,7 @@ CStyles.prototype =
             Styles.Style[StyleId] = this.Style[StyleId].Copy();
         }
         Styles.LatentStyles = this.LatentStyles;
+        Styles.DocumentStyles = this.DocumentStyles;
 
         Styles.OnChangeDefaultTextPr();
 		Styles.UpdateDefaultStyleLinks();

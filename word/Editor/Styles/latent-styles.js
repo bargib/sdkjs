@@ -45,9 +45,6 @@
 	 */
 	LatentStyles.prototype.ApplyTo = function(styles, documentStyles)
 	{
-		let exceptions = {};
-		this.Exceptions.forEach(exception => exceptions[GetNameKey(exception.Name)] = exception);
-
 		for (let styleId in styles)
 		{
 			let style = styles[styleId];
@@ -56,15 +53,29 @@
 			if (documentStyles[styleId] || style.IsTableStyle())
 				continue;
 
-			let exception = exceptions[GetNameKey(style.GetName())] || {};
-			let qFormat   = GetFlag(exception.QFormat, this.DefQFormat);
-			style.SetSemiHidden(GetFlag(exception.SemiHidden, this.DefSemiHidden));
+			let flags = this.GetFlags(style);
+			style.SetQFormat(flags.qFormat);
+			style.SetSemiHidden(flags.semiHidden);
+			style.SetUnhideWhenUsed(flags.unhideWhenUsed);
+		}
+	};
+	/**
+	 * @param {CStyle} style - a built-in style that the document does not contain, as the editor creates it
+	 * @returns {{qFormat: ?boolean, semiHidden: ?boolean, unhideWhenUsed: ?boolean}}
+	 */
+	LatentStyles.prototype.GetFlags = function(style)
+	{
+		let name       = GetNameKey(style.GetName());
+		let exception  = this.Exceptions.find(exception => name === GetNameKey(exception.Name)) || {};
+		let qFormat    = GetFlag(exception.QFormat, this.DefQFormat);
+		let semiHidden = GetFlag(exception.SemiHidden, this.DefSemiHidden);
+		return {
 			// The gallery also shows styles that are hidden until they are used. That is right for the headings,
 			// but it must not add TOC Heading and the like, which it does not show otherwise.
-			if (!qFormat || !style.GetSemiHidden())
-				style.SetQFormat(qFormat);
-			style.SetUnhideWhenUsed(GetFlag(exception.UnhideWhenUsed, this.DefUnhideWhenUsed));
-		}
+			qFormat        : qFormat && semiHidden ? style.GetQFormat() : qFormat,
+			semiHidden     : semiHidden,
+			unhideWhenUsed : GetFlag(exception.UnhideWhenUsed, this.DefUnhideWhenUsed)
+		};
 	};
 	// Style names are compared like this when a document is opened
 	function GetNameKey(name)
