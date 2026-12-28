@@ -165,7 +165,25 @@ var c_oSerStyleTypes = {
 var c_oSer_st = {
     DefpPr:0,
     DefrPr:1,
-    Styles:2
+    Styles:2,
+    LatentStyles:3
+};
+var c_oSer_latentStyles = {
+	Count:0,
+	DefLockedState:1,
+	DefQFormat:2,
+	DefSemiHidden:3,
+	DefUiPriority:4,
+	DefUnhideWhenUsed:5,
+	LsdException:6
+};
+var c_oSer_lsdException = {
+	Name:0,
+	Locked:1,
+	QFormat:2,
+	SemiHidden:3,
+	UiPriority:4,
+	UnhideWhenUsed:5
 };
 var c_oSer_sts = {
     Style:0,
@@ -2248,9 +2266,44 @@ function BinaryStyleTableWriter(memory, doc, oNumIdMap, copyParams, saveParams)
         this.bs.WriteItem(c_oSer_st.DefpPr, function(){oThis.bpPrs.Write_pPr(oDef_pPr);});
         //default rPr
         this.bs.WriteItem(c_oSer_st.DefrPr, function(){oThis.brPrs.Write_rPr(oDef_rPr, null, null);});
+        //latentStyles
+        if (oStyles.LatentStyles && !this.copyParams)
+            this.bs.WriteItem(c_oSer_st.LatentStyles, function(){oThis.WriteLatentStyles(oStyles.LatentStyles);});
         //styles
         this.bs.WriteItem(c_oSer_st.Styles, function(){oThis.WriteStyles(oStyles);});
     };
+	this.WriteLatentStyles = function(latentStyles)
+	{
+		this.WriteLatentLong(c_oSer_latentStyles.Count, latentStyles.Count);
+		this.WriteLatentBool(c_oSer_latentStyles.DefLockedState, latentStyles.DefLocked);
+		this.WriteLatentBool(c_oSer_latentStyles.DefQFormat, latentStyles.DefQFormat);
+		this.WriteLatentBool(c_oSer_latentStyles.DefSemiHidden, latentStyles.DefSemiHidden);
+		this.WriteLatentLong(c_oSer_latentStyles.DefUiPriority, latentStyles.DefUiPriority);
+		this.WriteLatentBool(c_oSer_latentStyles.DefUnhideWhenUsed, latentStyles.DefUnhideWhenUsed);
+		latentStyles.Exceptions.forEach(exception => {
+			this.bs.WriteItem(c_oSer_latentStyles.LsdException, () => this.WriteLsdException(exception));
+		});
+	};
+	this.WriteLsdException = function(exception)
+	{
+		this.memory.WriteByte(c_oSer_lsdException.Name);
+		this.memory.WriteString2(exception.Name);
+		this.WriteLatentBool(c_oSer_lsdException.Locked, exception.Locked);
+		this.WriteLatentBool(c_oSer_lsdException.QFormat, exception.QFormat);
+		this.WriteLatentBool(c_oSer_lsdException.SemiHidden, exception.SemiHidden);
+		this.WriteLatentLong(c_oSer_lsdException.UiPriority, exception.UiPriority);
+		this.WriteLatentBool(c_oSer_lsdException.UnhideWhenUsed, exception.UnhideWhenUsed);
+	};
+	this.WriteLatentBool = function(type, value)
+	{
+		if (undefined !== value)
+			this.bs.WriteItem(type, () => this.memory.WriteBool(value));
+	};
+	this.WriteLatentLong = function(type, value)
+	{
+		if (undefined !== value)
+			this.bs.WriteItem(type, () => this.memory.WriteLong(value));
+	};
     this.WriteStyles = function(styles)
     {
         var oThis = this;
@@ -8252,6 +8305,19 @@ function BinaryFileReader(doc, openParams)
 			}
 		}
 	};
+	this.ApplyLatentStyles = function(styles)
+	{
+		let latentStyles = this.oReadResult.latentStyles;
+		if (!latentStyles)
+			return;
+
+		let documentStyles = {};
+		for (let id in this.oReadResult.styles)
+			documentStyles[this.oReadResult.styles[id].style.Get_Id()] = true;
+
+		latentStyles.ApplyTo(styles.Style, documentStyles);
+		styles.LatentStyles = latentStyles;
+	};
     this.PostLoadPrepare = function(opt_xmlParserContext, bClearPptxLoader)
     {
 		let api = this.Document.DrawingDocument && this.Document.DrawingDocument.m_oWordControl && this.Document.DrawingDocument.m_oWordControl.m_oApi;
@@ -8394,6 +8460,7 @@ function BinaryFileReader(doc, openParams)
 		}
 		
 		oDocStyle.UpdateDefaultStyleLinks();
+		this.ApplyLatentStyles(oDocStyle);
 		// check for cycles in styles by BasedOn
 		var aStylesGrey = {};
 		for(var stId in styles)
@@ -9035,10 +9102,59 @@ function BinaryStyleTableReader(doc, oReadResult, stream)
             res = this.brPrr.Read(length, TextPr, null);
 			this.oReadResult.DefrPr = TextPr;
         }
+        else if(c_oSer_st.LatentStyles == type)
+        {
+            let latentStyles = new AscWord.LatentStyles();
+            res = this.bcr.Read1(length, (t, l) => this.ReadLatentStyles(t, l, latentStyles));
+            this.oReadResult.latentStyles = latentStyles;
+        }
         else
             res = c_oSerConstants.ReadUnknown;
         return res;
     };
+	this.ReadLatentStyles = function(type, length, latentStyles)
+	{
+		let res = c_oSerConstants.ReadOk;
+		if (c_oSer_latentStyles.Count === type)
+			latentStyles.Count = this.stream.GetLongLE();
+		else if (c_oSer_latentStyles.DefLockedState === type)
+			latentStyles.DefLocked = this.stream.GetBool();
+		else if (c_oSer_latentStyles.DefQFormat === type)
+			latentStyles.DefQFormat = this.stream.GetBool();
+		else if (c_oSer_latentStyles.DefSemiHidden === type)
+			latentStyles.DefSemiHidden = this.stream.GetBool();
+		else if (c_oSer_latentStyles.DefUiPriority === type)
+			latentStyles.DefUiPriority = this.stream.GetLongLE();
+		else if (c_oSer_latentStyles.DefUnhideWhenUsed === type)
+			latentStyles.DefUnhideWhenUsed = this.stream.GetBool();
+		else if (c_oSer_latentStyles.LsdException === type)
+		{
+			let exception = latentStyles.AddException();
+			res = this.bcr.Read1(length, (t, l) => this.ReadLsdException(t, l, exception));
+		}
+		else
+			res = c_oSerConstants.ReadUnknown;
+		return res;
+	};
+	this.ReadLsdException = function(type, length, exception)
+	{
+		let res = c_oSerConstants.ReadOk;
+		if (c_oSer_lsdException.Name === type)
+			exception.Name = this.stream.GetString2LE(length);
+		else if (c_oSer_lsdException.Locked === type)
+			exception.Locked = this.stream.GetBool();
+		else if (c_oSer_lsdException.QFormat === type)
+			exception.QFormat = this.stream.GetBool();
+		else if (c_oSer_lsdException.SemiHidden === type)
+			exception.SemiHidden = this.stream.GetBool();
+		else if (c_oSer_lsdException.UiPriority === type)
+			exception.UiPriority = this.stream.GetLongLE();
+		else if (c_oSer_lsdException.UnhideWhenUsed === type)
+			exception.UnhideWhenUsed = this.stream.GetBool();
+		else
+			res = c_oSerConstants.ReadUnknown;
+		return res;
+	};
     this.ReadStyle = function(type, length)
     {
         var res = c_oSerConstants.ReadOk;
@@ -17558,6 +17674,7 @@ function DocReadResult(doc) {
 	this.paraNumPrs = [];
 	this.styles = [];
 	this.styleLinks = [];
+	this.latentStyles = null;
 	this.DefpPr = null;
 	this.DefrPr = null;
 	this.DocumentContent = [];
