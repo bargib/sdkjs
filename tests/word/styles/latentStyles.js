@@ -75,9 +75,8 @@ $(function () {
 		["Title", "Quote", "Heading 2", "Header"].forEach(name => assert.false(gallery.includes(name), name + " is hidden"));
 		assert.true(gallery.includes("Subtitle"), "a style that is in the document has its own setting");
 
-		// The editor writes all built-in styles, so the setting has to be on the style too
 		let title = GetStyle(Reopen(document), "Title");
-		assert.true(title.GetSemiHidden(), "the style is saved as hidden");
+		assert.true(title.GetSemiHidden(), "the style is still hidden after saving");
 		assert.notStrictEqual(title.GetUnhideWhenUsed(), true, "and not only until it is used");
 	});
 

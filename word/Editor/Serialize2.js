@@ -2022,8 +2022,6 @@ function BinaryFileWriter(doc, bMailMergeDocx, bMailMergeHtml, isCompatible, opt
         //Write Numbering
 		var oNumIdMap = {};
         this.WriteTable(c_oSerTableTypes.Numbering, new BinaryNumberingTableWriter(this.memory, this.Document, oNumIdMap, null, this.saveParams));
-        //Write StyleTable
-        this.WriteTable(c_oSerTableTypes.Style, new BinaryStyleTableWriter(this.memory, this.Document, oNumIdMap, null, this.saveParams));
         //Write DocumentTable
 		var oBinaryHeaderFooterTableWriter = new BinaryHeaderFooterTableWriter(this.memory, this.Document, oNumIdMap, oMapCommentId, this.saveParams);
         this.WriteTable(c_oSerTableTypes.Document, new BinaryDocumentTableWriter(this.memory, this.Document, oMapCommentId, oNumIdMap, null, this.saveParams, oBinaryHeaderFooterTableWriter));
@@ -2048,6 +2046,8 @@ function BinaryFileWriter(doc, bMailMergeDocx, bMailMergeHtml, isCompatible, opt
 		if (this.saveParams.endnotesIndex > 0) {
 			this.WriteTable(c_oSerTableTypes.Endnotes, new BinaryNotesTableWriter(this.memory, this.Document, oNumIdMap, oMapCommentId, null, this.saveParams, this.saveParams.endnotes));
 		}
+		//Write StyleTable, after everything that can use a style
+		this.WriteTable(c_oSerTableTypes.Style, new BinaryStyleTableWriter(this.memory, this.Document, oNumIdMap, null, this.saveParams));
         //Write OtherTable
 		var oBinaryOtherTableWriter = new BinaryOtherTableWriter(this.memory, this.Document)
         this.WriteTable(c_oSerTableTypes.Other, oBinaryOtherTableWriter);
@@ -2221,7 +2221,7 @@ function GetDefaultStylesForWrite()
 
 	return g_oDefaultStylesForWrite;
 }
-function IsStyleEqualToDefault(oStyle, oNameToId, oDefaultStyle, oDefaultStyles)
+function IsStyleEqualToDefault(oStyle, oNameToId, oDefaultStyle, oDefaultStyles, oLatentStyles)
 {
 	// CStyle.Is_Equal compares BasedOn/Next/Link by id, which differ between two CStyles,
 	// so compare against a view of the default style with these links remapped by name
@@ -2239,7 +2239,52 @@ function IsStyleEqualToDefault(oStyle, oNameToId, oDefaultStyle, oDefaultStyles)
 
 		oDefaultView[arrLinks[nIndex]] = oNameToId[oLinkStyle.Name];
 	}
+	// These flags are set again when the document is opened
+	if (oLatentStyles && !oDefaultStyle.IsTableStyle())
+		Object.assign(oDefaultView, oLatentStyles.GetFlags(oDefaultStyle));
+
 	return oStyle.Is_Equal(oDefaultView);
+}
+// Built-in styles that match the ones every new CStyles creates are not written unless something uses them:
+// they are recreated on open anyway, and writing them adds almost two hundred styles to every file.
+function GetSkippedStyles(styles, oDocument, oSaveParams)
+{
+	var oDefaultStyles = GetDefaultStylesForWrite();
+	var oNameToId = {}, oDefaultNameToId = {}, styleId;
+	for (styleId in styles.Style)
+		oNameToId[styles.Style[styleId].Name] = styleId;
+	for (styleId in oDefaultStyles.Style)
+		oDefaultNameToId[oDefaultStyles.Style[styleId].Name] = styleId;
+
+	var oSkip = {};
+	for (styleId in styles.Style)
+	{
+		var oStyle = styles.Style[styleId];
+		if (styles.Is_StyleDefaultOOXML(oStyle.Name)
+			|| styleId === styles.Get_Default_TableGrid()
+			|| (!oStyle.IsTableStyle() && styles.DocumentStyles[styleId]))
+			continue;
+
+		var oDefaultStyle = oDefaultStyles.Get(oDefaultNameToId[oStyle.Name]);
+		if (oDefaultStyle && IsStyleEqualToDefault(oStyle, oNameToId, oDefaultStyle, oDefaultStyles, styles.LatentStyles))
+			oSkip[styleId] = true;
+	}
+
+	var arrTables = oDocument.GetAllTables();
+	var arrDocParts = oSaveParams.docParts;
+	if (arrDocParts)
+	{
+		for (var nIndex = 0, nCount = arrDocParts.length; nIndex < nCount; ++nIndex)
+			arrDocParts[nIndex].GetAllTables(undefined, arrTables);
+	}
+	for (var nTable = 0, nTablesCount = arrTables.length; nTable < nTablesCount; ++nTable)
+	{
+		var sTableStyle = arrTables[nTable].Get_TableStyle();
+		if (sTableStyle)
+			delete oSkip[sTableStyle];
+	}
+
+	return oSkip;
 }
 function BinaryStyleTableWriter(memory, doc, oNumIdMap, copyParams, saveParams)
 {
@@ -2311,73 +2356,24 @@ function BinaryStyleTableWriter(memory, doc, oNumIdMap, copyParams, saveParams)
 		var oStyleToWrite = styles.Style;
 		if(this.copyParams && this.copyParams.oUsedStyleMap)
 			oStyleToWrite = this.copyParams.oUsedStyleMap;
-		var oSkipStyles = this.copyParams ? null : this.GetSkippedTableStyles(styles);
-        for(var styleId in oStyleToWrite)
-        {
-			var style = styles.Style[styleId];
-			if (!style || (oSkipStyles && oSkipStyles[styleId])) {
-				continue;
-			}
-			var bDefault = styles.Is_StyleDefaultOOXML(style.Name);
-            this.bs.WriteItem(c_oSer_sts.Style, function(){oThis.WriteStyle(styleId, style, bDefault);});
-        }
-    };
-	// Built-in table styles that nothing uses and that match the ones every new CStyles creates are
-	// not written: they are recreated on open anyway, and writing them adds over a hundred styles to every file.
-	this.GetSkippedTableStyles = function(styles)
-	{
-		var oDefaultStyles = GetDefaultStylesForWrite();
-		var oNameToId = {}, oDefaultNameToId = {}, styleId;
-		for (styleId in styles.Style)
-			oNameToId[styles.Style[styleId].Name] = styleId;
-		for (styleId in oDefaultStyles.Style)
-			oDefaultNameToId[oDefaultStyles.Style[styleId].Name] = styleId;
-
-		var oSkip = {};
-		for (styleId in styles.Style)
+		var oSkipStyles = this.copyParams ? null : GetSkippedStyles(styles, this.Document, this.saveParams);
+		var oWritten = {}, bWritten;
+		// Writing a style can use a style that was skipped before it, so go on until nothing is added
+		do
 		{
-			var oStyle = styles.Style[styleId];
-			if (!oStyle.IsTableStyle()
-				|| styleId === styles.Get_Default_Table()
-				|| styleId === styles.Get_Default_TableGrid())
-				continue;
-
-			var oDefaultStyle = oDefaultStyles.Get(oDefaultNameToId[oStyle.Name]);
-			if (oDefaultStyle && IsStyleEqualToDefault(oStyle, oNameToId, oDefaultStyle, oDefaultStyles))
-				oSkip[styleId] = true;
-		}
-
-		// Styles are written before the document body, so collect the used ones beforehand
-		var arrTables = this.Document.GetAllTables();
-		var arrDocParts = this.saveParams && this.saveParams.docParts;
-		if (arrDocParts)
-		{
-			for (var nIndex = 0, nCount = arrDocParts.length; nIndex < nCount; ++nIndex)
-				arrDocParts[nIndex].GetAllTables(undefined, arrTables);
-		}
-		for (var nTable = 0, nTablesCount = arrTables.length; nTable < nTablesCount; ++nTable)
-		{
-			var sTableStyle = arrTables[nTable].Get_TableStyle();
-			if (sTableStyle)
-				delete oSkip[sTableStyle];
-		}
-
-		// Keep the whole BasedOn chain of every style that is written
-		for (styleId in styles.Style)
-		{
-			if (oSkip[styleId])
-				continue;
-
-			var oBasedOn = styles.Get(styles.Style[styleId].BasedOn);
-			for (var nDepth = 0; oBasedOn && nDepth < 100; ++nDepth)
+			bWritten = false;
+			for(var styleId in oStyleToWrite)
 			{
-				delete oSkip[oBasedOn.GetId()];
-				oBasedOn = styles.Get(oBasedOn.BasedOn);
+				var style = styles.Style[styleId];
+				if (!style || oWritten[styleId] || (oSkipStyles && oSkipStyles[styleId] && !this.saveParams.usedStyles[styleId])) {
+					continue;
+				}
+				oWritten[styleId] = bWritten = true;
+				var bDefault = styles.Is_StyleDefaultOOXML(style.Name);
+				this.bs.WriteItem(c_oSer_sts.Style, function(){oThis.WriteStyle(styleId, style, bDefault);});
 			}
-		}
-
-		return oSkip;
-	};
+		} while (bWritten);
+    };
     this.WriteStyle = function(id, style, bDefault)
     {
         var oThis = this;
@@ -2422,17 +2418,20 @@ function BinaryStyleTableWriter(memory, doc, oNumIdMap, copyParams, saveParams)
         {
             this.memory.WriteByte(c_oSer_sts.Style_BasedOn);
             this.memory.WriteString2(style.BasedOn.toString());
+            this.saveParams.UseStyle(style.BasedOn);
         }
         //Next
         if(null != style.Next)
         {
             this.memory.WriteByte(c_oSer_sts.Style_Next);
             this.memory.WriteString2(style.Next.toString());
+            this.saveParams.UseStyle(style.Next);
         }
 		if(null != style.Link)
 		{
 			this.memory.WriteByte(c_oSer_sts.Style_Link);
 			this.memory.WriteString2(style.Link);
+			this.saveParams.UseStyle(style.Link);
 		}
         //qFormat
         if(null != style.qFormat)
@@ -2556,6 +2555,7 @@ function Binary_pPrWriter(memory, oNumIdMap, oBinaryHeaderFooterTableWriter, sav
             this.memory.WriteByte(c_oSerProp_pPrType.ParaStyle);
             this.memory.WriteByte(c_oSerPropLenType.Variable);
             this.memory.WriteString2(pPr.PStyle);
+            this.saveParams.UseStyle(pPr.PStyle);
         }
         // Lists must be written after styles, since on opening the styles are checked in the list-adding methods
         if(null != pPr.NumPr)
@@ -3402,6 +3402,7 @@ function Binary_rPrWriter(memory, saveParams)
 		    this.memory.WriteByte(c_oSerProp_rPrType.RStyle);
             this.memory.WriteByte(c_oSerPropLenType.Variable);
             this.memory.WriteString2(rPr.RStyle);
+            this.saveParams.UseStyle(rPr.RStyle);
 		}
 		//Spacing
         if(null != rPr.Spacing)
@@ -4660,6 +4661,7 @@ Binary_tblPrWriter.prototype =
 		{
 			this.memory.WriteByte(c_oSerProp_tblPrType.Style);
 			this.memory.WriteString2(styleId);
+			this.saveParams.UseStyle(styleId);
 		}
 		
 		this.WriteTblPr(table.Pr, table);
@@ -5107,6 +5109,7 @@ function BinaryNumberingTableWriter(memory, doc, oNumIdMap, oUsedNumIdMap, saveP
 	this.oNumIdMap = oNumIdMap;
 	this.oUsedNumIdMap = oUsedNumIdMap;
 	this.oANumIdToBin = {};
+	this.saveParams = saveParams;
     this.bs = new BinaryCommonWriter(this.memory);
     this.bpPrs = new Binary_pPrWriter(this.memory, null != this.oUsedNumIdMap ? this.oUsedNumIdMap : this.oNumIdMap, null, saveParams);
     this.brPrs = new Binary_rPrWriter(this.memory, saveParams);
@@ -5229,11 +5232,13 @@ function BinaryNumberingTableWriter(memory, doc, oNumIdMap, oUsedNumIdMap, saveP
 		{
             this.memory.WriteByte(c_oSerNumTypes.NumStyleLink);
             this.memory.WriteString2(num.NumStyleLink);
+            this.saveParams.UseStyle(num.NumStyleLink);
 		}
         if(null != num.StyleLink)
 		{
             this.memory.WriteByte(c_oSerNumTypes.StyleLink);
             this.memory.WriteString2(num.StyleLink);
+            this.saveParams.UseStyle(num.StyleLink);
 		}
 		let nsid = num.GetNsid();
 		if (undefined !== nsid && null !== nsid)
@@ -5309,6 +5314,7 @@ function BinaryNumberingTableWriter(memory, doc, oNumIdMap, oUsedNumIdMap, saveP
             this.memory.WriteByte(c_oSerNumTypes.lvl_PStyle);
             this.memory.WriteByte(c_oSerPropLenType.Variable);
             this.memory.WriteString2(lvl.PStyle);
+            this.saveParams.UseStyle(lvl.PStyle);
         }
         //ParaPr
         if(null != lvl.ParaPr)
@@ -8308,18 +8314,15 @@ function BinaryFileReader(doc, openParams)
 			}
 		}
 	};
-	this.ApplyLatentStyles = function(styles)
+	this.PostLoadBuiltInStyles = function(styles)
 	{
-		let latentStyles = this.oReadResult.latentStyles;
-		if (!latentStyles)
-			return;
-
-		let documentStyles = {};
+		styles.DocumentStyles = {};
 		for (let id in this.oReadResult.styles)
-			documentStyles[this.oReadResult.styles[id].style.Get_Id()] = true;
+			styles.DocumentStyles[this.oReadResult.styles[id].style.Get_Id()] = true;
 
-		latentStyles.ApplyTo(styles.Style, documentStyles);
-		styles.LatentStyles = latentStyles;
+		styles.LatentStyles = this.oReadResult.latentStyles;
+		if (styles.LatentStyles)
+			styles.LatentStyles.ApplyTo(styles.Style, styles.DocumentStyles);
 	};
     this.PostLoadPrepare = function(opt_xmlParserContext, bClearPptxLoader)
     {
@@ -8463,7 +8466,7 @@ function BinaryFileReader(doc, openParams)
 		}
 		
 		oDocStyle.UpdateDefaultStyleLinks();
-		this.ApplyLatentStyles(oDocStyle);
+		this.PostLoadBuiltInStyles(oDocStyle);
 		// check for cycles in styles by BasedOn
 		var aStylesGrey = {};
 		for(var stId in styles)
@@ -17653,6 +17656,10 @@ function DocSaveParams(bMailMergeDocx, bMailMergeHtml, isCompatible, docParts) {
 	this.placeholders = {};
 	this.docParts = docParts;
 	this.fieldMastersPartMap = {};
+	this.usedStyles = {};
+};
+DocSaveParams.prototype.UseStyle = function(styleId) {
+	this.usedStyles[styleId] = true;
 };
 DocSaveParams.prototype.WriteRunRevisionMove = function(par, callback) {
 	let oEndRun = par.GetParaEndRun();
