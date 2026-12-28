@@ -156,6 +156,7 @@ const allTests = [
 	'word/styles/copyStyles.html',
 	'word/styles/displayStyle.html',
 	'word/styles/hiddenStyles.html',
+	'word/styles/latentStyles.html',
 	'word/styles/paraPr.html',
 	'word/styles/styleApplicator.html',
 	'word/styles/tableStylesWrite.html',

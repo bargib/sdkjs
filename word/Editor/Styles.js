@@ -7331,6 +7331,7 @@ CStyle.prototype.InitConditionalTableStyles = function()
 function CStyles(bCreateDefault)
 {
 	this.ValidDefaultEastAsiaFont = false;
+	this.LatentStyles = null; // AscWord.LatentStyles of the opened document, only kept to write it back
 
     if (bCreateDefault !== false)
     {
@@ -8050,6 +8051,7 @@ CStyles.prototype =
         {
             Styles.Style[StyleId] = this.Style[StyleId].Copy();
         }
+        Styles.LatentStyles = this.LatentStyles;
 
         // new CStyles() comes with its own default styles: keep only those this one lacks. Names are
         // compared as UpdateDefaultStyleLinks does, without case and spaces.
