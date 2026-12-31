@@ -219,6 +219,37 @@ $(function ()
 		assert.strictEqual(reader.GetLong(), 12345, "The next change is read from the right position");
 	});
 
+	QUnit.test("The colour change is applied to the pixels of a picture", function (assert)
+	{
+		const PIXELS = [[255, 255, 255, 255], [254, 255, 255, 255], [200, 10, 20, 255], [0, 0, 0, 0]];
+		function GetPixels(useAlpha, image, to, alpha)
+		{
+			const effect = new AscFormat.CClrChange();
+			effect.clrFrom = AscFormat.CreateUniColorRGB(255, 255, 255);
+			effect.clrTo = AscFormat.CreateUniColorRGB(...to);
+			effect.clrTo.addColorMod(new AscFormat.CColorMod("alpha", alpha));
+			effect.useA = useAlpha;
+			const canvas = CreateBlipFill([CreateAlphaModFix(), effect]).fill.getColorChangeCanvas(image, {});
+			const data = Array.from(canvas.getContext("2d").getImageData(0, 0, PIXELS.length, 1).data);
+			return {canvas : canvas, pixels : PIXELS.map((_, index) => data.slice(index * 4, index * 4 + 4))};
+		}
+		const source = document.createElement("canvas");
+		source.width = PIXELS.length;
+		source.height = 1;
+		source.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(PIXELS.flat()), PIXELS.length, 1), 0, 0);
+		const image = {Image : source};
+
+		const transparent = GetPixels(null, image, [255, 255, 255], 0);
+		assert.deepEqual(transparent.pixels, [[0, 0, 0, 0], PIXELS[1], PIXELS[2], PIXELS[3]], "Only the exact colour becomes transparent");
+		assert.strictEqual(GetPixels(null, image, [255, 255, 255], 0).canvas, transparent.canvas, "The result is used again");
+		assert.deepEqual(GetPixels(true, image, RED, 100000).pixels[0], RED.concat(255), "Another colour");
+		assert.deepEqual(GetPixels(false, image, RED, 0).pixels[0], RED.concat(255), "The alpha is not used");
+		assert.strictEqual(GetPixels(false, image, [255, 255, 255], 0).pixels[0][3], 255, "The same colours without alpha, after a transparent copy");
+		assert.strictEqual(GetPixels(true, image, [255, 255, 255], 0).pixels[0][3], 0, "The same colours with alpha");
+		assert.deepEqual(Array.from(source.getContext("2d").getImageData(0, 0, 1, 1).data), PIXELS[0], "The loaded picture is not changed");
+		assert.strictEqual(CreateBlipFill([CreateAlphaModFix()]).fill.getColorChangeCanvas(image, {}), null, "Pictures without the effect are drawn as before");
+	});
+
 	QUnit.test("Undo and redo keep the effects", function (assert)
 	{
 		logicDocument.addNextSlide(0);

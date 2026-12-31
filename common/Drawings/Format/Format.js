@@ -3847,6 +3847,62 @@
 				}
 			}
 		};
+		/**
+		 * The picture with one colour replaced by another, usually a transparent one (clrChange)
+		 * @param {CImage} image - the loaded picture
+		 * @param shape - the shape with the picture, its theme is needed for theme colours
+		 * @returns {HTMLCanvasElement | null} null if the picture is drawn as it is
+		 */
+		CBlipFill.prototype.getColorChangeCanvas = function (image, shape) {
+			const effect = this.Effects.find(function (effect) {
+				return effect && effect.Type === EFFECT_TYPE_CLRCHANGE;
+			});
+			if (!effect || !effect.clrFrom || !effect.clrTo || !image.Image.width || !image.Image.height || window["NATIVE_EDITOR_ENJINE"]) {
+				return null;
+			}
+
+			const parents = shape.getParentObjects && shape.getParentObjects() || {};
+			const colors = [effect.clrFrom, effect.clrTo].map(function (color) {
+				color.Calculate(parents.theme, parents.slide, parents.layout, parents.master, {R: 0, G: 0, B: 0, A: 255});
+				return [color.RGBA.R, color.RGBA.G, color.RGBA.B, color.RGBA.A];
+			});
+
+			// The result is kept with the loaded picture, it is needed each time the page is drawn
+			const useAlpha = effect.useA !== false;
+			const key = colors.concat(useAlpha).join();
+			if (!image.colorChanges) {
+				image.colorChanges = {};
+			}
+			if (undefined === image.colorChanges[key]) {
+				image.colorChanges[key] = createColorChangeCanvas(image.Image, colors[0], colors[1], useAlpha);
+			}
+			return image.colorChanges[key];
+		};
+		function createColorChangeCanvas(image, from, to, useAlpha) {
+			const canvas = document.createElement("canvas");
+			canvas.width = image.width;
+			canvas.height = image.height;
+			const context = canvas.getContext("2d");
+			context.drawImage(image, 0, 0, canvas.width, canvas.height);
+			let imageData;
+			try {
+				imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+			} catch (err) {
+				// The pixels of a picture from another server can't be read
+				return null;
+			}
+			const data = imageData.data;
+			for (let i = 0; i < data.length; i += 4) {
+				if (data[i] === from[0] && data[i + 1] === from[1] && data[i + 2] === from[2] && (!useAlpha || data[i + 3] === from[3])) {
+					data[i] = to[0];
+					data[i + 1] = to[1];
+					data[i + 2] = to[2];
+					data[i + 3] = useAlpha ? to[3] : data[i + 3];
+				}
+			}
+			context.putImageData(imageData, 0, 0);
+			return canvas;
+		}
 		CBlipFill.prototype.createDuplicateNoRaster = function(transparent) {
 			let sId = this.RasterImageId;
 			this.RasterImageId = null;

@@ -1878,7 +1878,7 @@ CShapeDrawer.prototype =
 			offsetX + alignOffsetX,
 			offsetY + alignOffsetY,
 			flipH, flipV,
-			this.UniFill.fill.canvas
+			this.UniFill.fill.canvas || this.UniFill.fill.getColorChangeCanvas(imageData, this.Shape)
 		);
 
 		graphics.m_bPenColorInit = false;
@@ -1941,7 +1941,7 @@ CShapeDrawer.prototype =
 			alpha,
 			dstRect.l, dstRect.t, dstRect.r - dstRect.l, dstRect.b - dstRect.t,
 			srcRect,
-			this.UniFill.fill.canvas
+			this.UniFill.fill.canvas || this.UniFill.fill.getColorChangeCanvas(imageData, this.Shape)
 		);
 	},
 
