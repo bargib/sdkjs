@@ -33,6 +33,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+/*
+ * SPDX-FileCopyrightText: Euro-Office contributors
+ * Modified by Euro-Office contributors, see MODIFICATIONS.txt
+ */
+
 /**
  * @param {Window} window
  * @param {undefined} undefined
@@ -1241,6 +1246,10 @@
 				}
 				shape.recalculate();
 				shape.shdwPenW = penW;
+				shape.shdwBlurRad = outerShdw.blurRad / 36000;
+				shape.shdwColor = outerShdw.color;
+				shape.shdwOwner = this;
+				shape.draw = shape.drawShdwShape;
 				this.shdwSp = shape;
 			}, this, []);
 		}
@@ -1318,13 +1327,178 @@
 	};
 
 	CGraphicObjectBase.prototype.drawShdw = function (graphics) {
-		var outerShdw = this.getOuterShdw && this.getOuterShdw();
 		const needToDrawShadow = AscCommon.IsShapeToImageConverter || !graphics.isBoundsChecker();
-		if (this.shdwSp && outerShdw && needToDrawShadow) {
-			this.shdwSp.transform = this.shdwSp.getShdwTransform(outerShdw, this);
-			this.shdwSp.recalculateBounds();
+		if (needToDrawShadow && this.updateShdwPosition()) {
 			this.shdwSp.draw(graphics);
 		}
+	};
+	/**
+	 * Moves the shadow to where the shape is now
+	 * @returns {boolean} false if there is no shadow
+	 */
+	CGraphicObjectBase.prototype.updateShdwPosition = function () {
+		const outerShdw = this.shdwSp && this.getOuterShdw && this.getOuterShdw();
+		if (!outerShdw) {
+			return false;
+		}
+		this.shdwSp.transform = this.shdwSp.getShdwTransform(outerShdw, this);
+		this.shdwSp.recalculateBounds();
+		return true;
+	};
+	// Replaces the draw method of the shape which is used as a shadow, see recalculateShdw
+	CGraphicObjectBase.prototype.drawShdwShape = function (graphics, transform) {
+		if (!this.shdwBlurRad && !this.isPictureShdw() || !this.drawSoftShdw(graphics, transform || this.transform)) {
+			AscFormat.CShape.prototype.draw.call(this, graphics, transform);
+		}
+	};
+	// The shadow of a picture, or of a shape filled with one, follows the transparent parts of the picture
+	CGraphicObjectBase.prototype.isPictureShdw = function () {
+		const owner = this.shdwOwner;
+		const fill = owner.brush && owner.brush.fill;
+		return !!(owner.blipFill || fill && fill.type === Asc.c_oAscFill.FILL_TYPE_BLIP);
+	};
+	// How much larger or smaller the shadow is than the shape
+	CGraphicObjectBase.prototype.getShdwScale = function () {
+		const owner = this.shdwOwner;
+		return {
+			x : this.extX / (owner.extX + this.shdwPenW) || 1,
+			y : this.extY / (owner.extY + this.shdwPenW) || 1
+		};
+	};
+	// What the shadow is a copy of: the shape filled with the colour of the shadow, or the picture itself
+	CGraphicObjectBase.prototype.drawShdwSource = function (graphics, transform) {
+		if (!this.isPictureShdw()) {
+			AscFormat.CShape.prototype.draw.call(this, graphics, transform);
+			return;
+		}
+
+		// The shape itself is drawn with the size of the shadow, so that its outline and the tiles of the picture get it too
+		const owner = this.shdwOwner;
+		const geometry = owner.getGeometry();
+		const scale = this.getShdwScale();
+		const source = Object.create(owner);
+		source.transform = new AscCommon.CMatrix();
+		global_MatrixTransformer.TranslateAppend(source.transform, this.shdwPenW / 2, this.shdwPenW / 2);
+		global_MatrixTransformer.ScaleAppend(source.transform, scale.x, scale.y);
+		global_MatrixTransformer.MultiplyAppend(source.transform, transform);
+		source.bounds = owner.getGeometryBounds(source.transform); // A picture which does not rotate with the shape is fitted to them
+		const brushes = [owner.brush];
+		if (owner.blipFill) {
+			brushes.push(AscFormat.CreateBrushFromBlipFill(owner.blipFill));
+		}
+		graphics.SetIntegerGrid(false);
+		graphics.transform3(source.transform, false);
+		brushes.forEach(function (brush) {
+			source.brush = this.scaleShdwTile(brush, scale);
+			const shapeDrawer = new AscCommon.CShapeDrawer();
+			shapeDrawer.fromShape2(source, graphics, geometry);
+			shapeDrawer.IsRectShape = false; // The outline of a rectangle is not drawn with the transform, and would keep its width
+			shapeDrawer.draw(geometry);
+		}, this);
+	};
+	// The tiles of a picture which does not rotate with the shape do not get the scale of the transform
+	CGraphicObjectBase.prototype.scaleShdwTile = function (brush, scale) {
+		const fill = brush && brush.fill;
+		if (!fill || !fill.tile || fill.rotWithShape || fill.rotWithShape === null) {
+			return brush;
+		}
+		const scaledBrush = brush.createDuplicate();
+		const tile = scaledBrush.fill.tile;
+		tile.sx = (tile.sx || 100000) * scale.x;
+		tile.sy = (tile.sy || 100000) * scale.y;
+		tile.tx *= scale.x;
+		tile.ty *= scale.y;
+		return scaledBrush;
+	};
+	// How far the outline reaches outside the shadow, which has the outline in its size when a shape is filled with a colour
+	CGraphicObjectBase.prototype.getShdwOutlineMargin = function (transform) {
+		// A Morph transition also resizes the shadow with the transform
+		const transformScale = Math.max(1, Math.hypot(transform.sx, transform.shy), Math.hypot(transform.shx, transform.sy));
+		if (this.isPictureShdw()) {
+			const scale = this.getShdwScale();
+			return this.shdwOwner.getOutlineMargin() * Math.max(scale.x, scale.y) * transformScale;
+		}
+		return this.getOutlineMargin() * transformScale;
+	};
+	/**
+	 * Draws the shape of a shadow with a soft edge, or the shadow of a picture, which follows its transparent parts.
+	 * The source is drawn to a canvas of its own and the browser adds the blurred copy of it to the page.
+	 * @param graphics
+	 * @param {AscCommon.CMatrix} transform
+	 * @returns {boolean} false if the shadow has to be drawn with a hard edge
+	 */
+	CGraphicObjectBase.prototype.drawSoftShdw = function (graphics, transform) {
+		const isBoundsChecker = graphics.isBoundsChecker();
+		if (!isBoundsChecker && (graphics.type !== AscCommon.RendererType.Drawer || window["NATIVE_EDITOR_ENJINE"])) {
+			return false;
+		}
+
+		const blurRad = this.shdwBlurRad;
+		const boundsChecker = new AscFormat.CSlideBoundsChecker();
+		AscFormat.CShape.prototype.draw.call(this, boundsChecker, transform);
+		const bounds = boundsChecker.Bounds;
+		const outlineMargin = this.getShdwOutlineMargin(transform);
+		const sourceRect = new CGraphicBounds(bounds.min_x - outlineMargin, bounds.min_y - outlineMargin, bounds.max_x + outlineMargin, bounds.max_y + outlineMargin);
+
+		graphics.reset();
+		if (isBoundsChecker) {
+			// The edge fades out over the blur radius on both sides
+			graphics.rect(sourceRect.l - blurRad, sourceRect.t - blurRad, sourceRect.w + 2 * blurRad, sourceRect.h + 2 * blurRad);
+			return true;
+		}
+
+		const context = graphics.m_oContext;
+		const toPixels = graphics.m_oFullTransform.CreateDublicate();
+		const blurPix = blurRad * Math.sqrt(Math.abs(toPixels.sx * toPixels.sy - toPixels.shx * toPixels.shy));
+
+		// Only the part which can be seen on the page, including the blur of what is just outside
+		const pageRect = new CGraphicBounds(-blurPix, -blurPix, context.canvas.width + blurPix, context.canvas.height + blurPix);
+		sourceRect.transform(toPixels);
+		if (outlineMargin) {
+			// An arrow head has a smallest size in pixels, however small the page is
+			const minMargin = 8;
+			sourceRect.reset(sourceRect.l - minMargin, sourceRect.t - minMargin, sourceRect.r + minMargin, sourceRect.b + minMargin);
+		}
+		const visibleRect = sourceRect.intersection(pageRect);
+		if (visibleRect && visibleRect.w > 0 && visibleRect.h > 0) {
+			// One pixel more on each side, the edges are rounded to whole pixels when they are drawn
+			const x = Math.floor(visibleRect.l) - 1;
+			const y = Math.floor(visibleRect.t) - 1;
+			const canvas = document.createElement("canvas");
+			canvas.width = Math.ceil(visibleRect.r) + 1 - x;
+			canvas.height = Math.ceil(visibleRect.b) + 1 - y;
+
+			const shadowGraphics = new AscCommon.CGraphics();
+			const coordTransform = graphics.m_oCoordTransform;
+			shadowGraphics.init(canvas.getContext("2d"), canvas.width, canvas.height, canvas.width / coordTransform.sx, canvas.height / coordTransform.sy);
+			shadowGraphics.m_oFontManager = AscCommon.g_fontManager;
+			shadowGraphics.m_oCoordTransform.CopyFrom(coordTransform);
+			shadowGraphics.m_oCoordTransform.tx -= x;
+			shadowGraphics.m_oCoordTransform.ty -= y;
+			if (graphics.m_oBaseTransform) {
+				shadowGraphics.SetBaseTransform(graphics.m_oBaseTransform);
+			}
+			this.drawShdwSource(shadowGraphics, transform);
+
+			// The source itself is drawn to the left of the page, only its blurred copy is seen.
+			// shadowBlur is twice the standard deviation of the blur, which is a third of the blur radius.
+			const fill = this.brush && this.brush.isVisible() ? this.brush : this.pen && this.pen.Fill;
+			const color = fill ? fill.getRGBAColor() : {R: 0, G: 0, B: 0};
+			// The fill of a shape already has the transparency of the shadow, the picture has not
+			const alpha = this.isPictureShdw() && this.shdwColor ? 1 - this.shdwColor.getTransparency() / 100 : 1;
+			const offset = x + canvas.width;
+			context.save();
+			context.setTransform(1, 0, 0, 1, 0, 0);
+			context.shadowColor = "rgba(" + color.R + "," + color.G + "," + color.B + "," + alpha + ")";
+			context.shadowBlur = blurPix * 2 / 3;
+			context.shadowOffsetX = offset;
+			context.drawImage(canvas, x - offset, y);
+			context.restore();
+		}
+
+		graphics.SetIntegerGrid(true);
+		graphics.reset();
+		return true;
 	};
 	CGraphicObjectBase.prototype.getShdwTransform = function(outerShdw, mainShape) {
 		const oTransform = new AscCommon.CMatrix();
@@ -3347,10 +3521,87 @@
 		}
 		return bReturn ? null : false;
 	};
+	// Finds how far the most pointed corner of an outline reaches outside the geometry, in line widths
+	function CCornerChecker() {
+		this.reach = 0.5;
+		this.start = null;
+		this.last = null;
+		// The directions, in radians, in which the path starts and in which it has come to the last point
+		this.startAngle = null;
+		this.lastAngle = null;
+	}
+	CCornerChecker.prototype.addSegment = function () {
+		let isFirst = true;
+		for (let i = 0; i < arguments.length; i += 2) {
+			const x = arguments[i];
+			const y = arguments[i + 1];
+			// Two points in the same place have no direction
+			if (Math.hypot(x - this.last.x, y - this.last.y) < 0.001) {
+				continue;
+			}
+			const angle = Math.atan2(y - this.last.y, x - this.last.x);
+			if (this.startAngle === null) {
+				this.startAngle = angle;
+			} else if (isFirst) {
+				this.checkCorner(angle);
+			}
+			// The next points of a curve are not corners, they only give its direction at the end
+			isFirst = false;
+			this.lastAngle = angle;
+			this.last = {x : x, y : y};
+		}
+	};
+	CCornerChecker.prototype.checkCorner = function (angle) {
+		const reach = 0.5 / Math.abs(Math.cos((angle - this.lastAngle) / 2));
+		// The browser cuts off the corners which would reach further out
+		if (reach <= 5) {
+			this.reach = Math.max(this.reach, reach);
+		}
+	};
+	CCornerChecker.prototype._m = function (x, y) {
+		this.start = this.last = {x : x, y : y};
+		this.startAngle = null;
+		this.lastAngle = null;
+	};
+	CCornerChecker.prototype._l = CCornerChecker.prototype.addSegment;
+	CCornerChecker.prototype._c = CCornerChecker.prototype.addSegment;
+	CCornerChecker.prototype._c2 = CCornerChecker.prototype.addSegment;
+	CCornerChecker.prototype._z = function () {
+		this.addSegment(this.start.x, this.start.y);
+		if (this.startAngle !== null) {
+			this.checkCorner(this.startAngle);
+		}
+	};
+	// Curves of other degrees only give their points, so there has to be room for the most pointed corner
+	CCornerChecker.prototype.checkPoints = function () {
+		this.reach = 5;
+	};
+	// How far the outline can reach outside the geometry, in millimetres
+	CGraphicObjectBase.prototype.getOutlineMargin = function () {
+		if (!this.pen || !this.pen.isVisible()) {
+			return 0;
+		}
+		const dWidth = this.pen.getWidthMM();
+		const isMiter = !this.pen.Join || this.pen.Join.type !== AscFormat.LineJoinType.Round && this.pen.Join.type !== AscFormat.LineJoinType.Bevel;
+		const oCorners = new CCornerChecker();
+		const oGeometry = this.getGeometry();
+		if (isMiter && oGeometry) {
+			oGeometry.check_bounds(oCorners);
+		} else if (isMiter) {
+			oCorners.reach = Math.SQRT1_2; // Without a geometry it is a rectangle
+		}
+		let dMargin = oCorners.reach * dWidth;
+		[this.pen.headEnd, this.pen.tailEnd].forEach(function (oLineEnd) {
+			if (oLineEnd && oLineEnd.isPresent()) {
+				// The outline of the arrow head has pointed corners as well
+				dMargin = Math.max(dMargin, oLineEnd.GetWidth(dWidth, dWidth), oLineEnd.GetLen(dWidth, dWidth));
+			}
+		});
+		return dMargin;
+	};
 	CGraphicObjectBase.prototype.getBoundsByDrawing = function (bMorph) {
 		const oCopy = this.bounds.copy();
-		if(this.shdwSp) {
-			this.shdwSp.recalculateBounds();
+		if(this.updateShdwPosition()) {
 			oCopy.checkByOther(this.shdwSp.bounds);
 		}
 		if(!bMorph) {

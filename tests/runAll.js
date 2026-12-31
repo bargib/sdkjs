@@ -192,6 +192,7 @@ const allTests = [
 	'slide/editor/charts.html',
 	'slide/editor/slide-fixes.html',
 	'slide/editor/picture-effects.html',
+	'slide/editor/soft-shadows.html',
 	'slide/editor/slide-transitions.html',
 
 	//related ooxml tests

@@ -1,0 +1,660 @@
+/*
+ * SPDX-FileCopyrightText: Euro-Office contributors
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+"use strict";
+
+$(function ()
+{
+	const logicDocument = AscTest.CreateLogicDocument();
+	const builderApi = AscBuilder.Slide.Api;
+	if (AscBuilder.Slide.init)
+		AscBuilder.Slide.init();
+
+	const EMU_IN_MM = 36000;
+	const BLUR = 6;
+	const DISTANCE = 10;
+	// A shape of 60 x 40 mm at (30, 20), with the shadow moved to the right
+	const SHAPE = {x : 30, y : 20, w : 60, h : 40};
+	const SHADOW_RIGHT = SHAPE.x + SHAPE.w + DISTANCE;
+	const MIDDLE = SHAPE.y + SHAPE.h / 2;
+
+	logicDocument.addNextSlide(0);
+
+	function CreateShadow(options)
+	{
+		const shadow = new Asc.asc_CShadowProperty();
+		shadow.putPreset("l");
+		shadow.blurRad = BLUR * EMU_IN_MM;
+		shadow.dist = DISTANCE * EMU_IN_MM;
+		shadow.dir = 0;
+		shadow.putTransparency(0);
+		if (options && options.color)
+			shadow.color = AscFormat.CreateUniColorRGB(...options.color);
+		return Object.assign(shadow, options && options.values);
+	}
+	function CreateShape(shadow, options)
+	{
+		const fill = options && options.isNoFill ? builderApi.CreateNoFill() : builderApi.CreateSolidFill(builderApi.CreateRGBColor(0, 0, 255));
+		const stroke = options && options.isNoFill
+			? builderApi.CreateStroke(4 * EMU_IN_MM, builderApi.CreateSolidFill(builderApi.CreateRGBColor(0, 0, 255)))
+			: builderApi.CreateStroke(0, builderApi.CreateNoFill());
+		const apiShape = builderApi.CreateShape("rect", SHAPE.w * EMU_IN_MM, SHAPE.h * EMU_IN_MM, fill, stroke);
+		builderApi.GetPresentation().GetSlideByIndex(0).AddObject(apiShape);
+		apiShape.SetPosition(SHAPE.x * EMU_IN_MM, SHAPE.y * EMU_IN_MM);
+		const shape = apiShape.Shape;
+		if (options && options.rot)
+			shape.spPr.xfrm.setRot(options.rot);
+		shape.changeShadow(shadow);
+		shape.recalculate();
+		return shape;
+	}
+
+	// The page is 150 x 100 mm; offsetX moves it like scrolling does
+	function CreatePage(scale, offsetX)
+	{
+		const canvas = document.createElement("canvas");
+		canvas.width = 150 * scale;
+		canvas.height = 100 * scale;
+		const graphics = new AscCommon.CGraphics();
+		graphics.init(canvas.getContext("2d", {willReadFrequently : true}), canvas.width, canvas.height, 150, 100);
+		graphics.m_oFontManager = AscCommon.g_fontManager;
+		graphics.m_oCoordTransform.tx = (offsetX || 0) * scale;
+		return {
+			graphics : graphics,
+			context : canvas.getContext("2d"),
+			getPixel : function (x, y)
+			{
+				return Array.from(canvas.getContext("2d").getImageData(Math.floor((x + (offsetX || 0)) * scale), Math.floor(y * scale), 1, 1).data);
+			},
+			getAlpha : function (x, y)
+			{
+				return this.getPixel(x, y)[3] / 255;
+			}
+		};
+	}
+	function Draw(shape, scale, offsetX)
+	{
+		const page = CreatePage(scale || 10, offsetX);
+		shape.draw(page.graphics);
+		return page;
+	}
+	function CheckClose(assert, actual, expected, delta, message)
+	{
+		assert.ok(Math.abs(actual - expected) <= delta, message + ": " + actual.toFixed(3) + ", expected " + expected.toFixed(3));
+	}
+	// Share of the shadow which is left at a distance from its edge, when the standard deviation is a third of the blur radius
+	const FADE = [[-1, 0.999], [-2 / 3, 0.977], [-1 / 3, 0.841], [0, 0.5], [1 / 3, 0.159], [2 / 3, 0.023], [1, 0.001]];
+	function CheckFade(assert, page, message, alpha)
+	{
+		FADE.forEach(function ([distance, share])
+		{
+			CheckClose(assert, page.getAlpha(SHADOW_RIGHT + distance * BLUR, MIDDLE), share * (alpha || 1), 0.03, message + ", " + distance.toFixed(2) + " of the blur radius from the edge");
+		});
+	}
+
+	QUnit.module("Soft shadows");
+
+	QUnit.test("The edge fades out over the blur radius", function (assert)
+	{
+		const shape = CreateShape(CreateShadow());
+		CheckFade(assert, Draw(shape, 10), "100 %");
+		CheckFade(assert, Draw(shape, 4), "Smaller zoom");
+		assert.deepEqual(Draw(shape).getPixel(SHAPE.x + 5, MIDDLE), [0, 0, 255, 255], "The shape is drawn above its shadow");
+	});
+
+	QUnit.test("A shadow without blur keeps its hard edge", function (assert)
+	{
+		[0, null].forEach(function (blurRad)
+		{
+			const page = Draw(CreateShape(CreateShadow({values : {blurRad : blurRad}})));
+			assert.strictEqual(page.getAlpha(SHADOW_RIGHT - 0.5, MIDDLE), 1, "Inside, blur radius " + blurRad);
+			assert.strictEqual(page.getAlpha(SHADOW_RIGHT + 0.5, MIDDLE), 0, "Outside, blur radius " + blurRad);
+		});
+	});
+
+	QUnit.test("Colour and transparency of the shadow", function (assert)
+	{
+		const shadow = CreateShadow({color : [200, 100, 50]});
+		shadow.putTransparency(60);
+		const page = Draw(CreateShape(shadow));
+		CheckFade(assert, page, "Transparent", 0.4);
+		const pixel = page.getPixel(SHADOW_RIGHT - BLUR, MIDDLE);
+		[200, 100, 50].forEach((value, index) => CheckClose(assert, pixel[index], value, 3, "Colour channel " + index));
+	});
+
+	QUnit.test("The shadow of a shape without fill is a soft copy of its outline", function (assert)
+	{
+		const page = Draw(CreateShape(CreateShadow({color : [255, 0, 0]}), {isNoFill : true}));
+		const pixel = page.getPixel(SHADOW_RIGHT, MIDDLE);
+		assert.ok(pixel[0] > 240 && pixel[2] < 15, "The outline has the colour of the shadow: " + pixel);
+		assert.ok(pixel[3] > 100 && pixel[3] < 255, "It is blurred: " + pixel[3]);
+		assert.strictEqual(page.getAlpha(SHAPE.x + SHAPE.w / 2 + DISTANCE, MIDDLE), 0, "The inside is empty");
+	});
+
+	QUnit.test("The shadow of a rotated shape keeps its direction", function (assert)
+	{
+		// Rotated by 90 degrees the shape is 40 mm wide
+		const page = Draw(CreateShape(CreateShadow({values : {algn : 3}}), {rot : Math.PI / 2}));
+		const right = SHAPE.x + SHAPE.w / 2 + SHAPE.h / 2 + DISTANCE;
+		CheckClose(assert, page.getAlpha(right, MIDDLE), 0.5, 0.03, "At the edge");
+		CheckClose(assert, page.getAlpha(right + BLUR / 3, MIDDLE), 0.159, 0.03, "Outside the edge");
+	});
+
+	QUnit.test("Only a part of the shadow is on the page", function (assert)
+	{
+		const shape = CreateShape(CreateShadow());
+		CheckFade(assert, Draw(shape, 10, -SHADOW_RIGHT + BLUR), "Most of it is to the left of the page");
+		CheckClose(assert, Draw(shape, 10, 150 - SHAPE.x - 1).getAlpha(SHAPE.x + 0.5, MIDDLE), 1, 0, "Most of it is to the right of the page");
+		[-SHADOW_RIGHT + 0.05, -SHADOW_RIGHT - BLUR, -1000, 1000].forEach(function (offset)
+		{
+			const page = Draw(shape, 10, offset);
+			CheckClose(assert, page.getAlpha(-offset + 0.05, MIDDLE), offset === -SHADOW_RIGHT + 0.05 ? 0.5 : 0, 0.03, "Moved by " + offset + " mm");
+		});
+	});
+
+	QUnit.test("The drawing surface is left as it was", function (assert)
+	{
+		const shape = CreateShape(CreateShadow());
+		const page = CreatePage(10);
+		page.context.beginPath();
+		page.context.rect(0, 0, SHADOW_RIGHT * 10, 1000);
+		page.context.clip();
+		page.graphics.put_GlobalAlpha(true, 0.5);
+		shape.draw(page.graphics);
+		CheckClose(assert, page.getAlpha(SHADOW_RIGHT - BLUR, MIDDLE), 0.5, 0.01, "The alpha of the page is used");
+		assert.strictEqual(page.getAlpha(SHADOW_RIGHT + 1, MIDDLE), 0, "The clipping of the page is used");
+		assert.strictEqual(page.context.shadowBlur, 0, "No blur for what is drawn next");
+		assert.strictEqual(page.context.shadowOffsetX, 0, "No offset for what is drawn next");
+		assert.strictEqual(page.context.globalAlpha, 0.5, "The alpha is kept");
+		assert.deepEqual(Draw(shape).getPixel(SHADOW_RIGHT, MIDDLE), Draw(shape).getPixel(SHADOW_RIGHT, MIDDLE), "Drawing again gives the same result");
+	});
+
+	QUnit.test("Bounds include the blur", function (assert)
+	{
+		// Animations need them before the shape is drawn for the first time
+		const shape = CreateShape(CreateShadow());
+		CheckClose(assert, shape.getBoundsByDrawing(true).r, SHADOW_RIGHT + BLUR, 0.001, "Right");
+		CheckClose(assert, shape.getBoundsByDrawing(true).t, SHAPE.y - BLUR, 0.001, "Top");
+		CheckClose(assert, shape.bounds.r, SHAPE.x + SHAPE.w, 0.001, "The bounds of the shape itself are not changed");
+
+		// Used by animations and transitions
+		const texture = shape.shdwSp.getAnimTexture(10, true);
+		const pixel = texture.canvas.getContext("2d").getImageData(Math.floor(SHADOW_RIGHT * 10 - texture.x), Math.floor(MIDDLE * 10 - texture.y), 1, 1).data;
+		CheckClose(assert, pixel[3] / 255, 0.5, 0.03, "The texture of the shadow is soft");
+	});
+
+	QUnit.test("A wide outline is not cut off", function (assert)
+	{
+		// The outline is 4 mm wide, half of it is outside the shape
+		const shape = CreateShape(CreateShadow({values : {blurRad : 0.5 * EMU_IN_MM}}), {isNoFill : true});
+		const page = Draw(shape);
+		CheckClose(assert, page.getAlpha(SHADOW_RIGHT + 1, MIDDLE), 1, 0.02, "In the outer half of the outline");
+		CheckClose(assert, page.getAlpha(SHADOW_RIGHT + 2, MIDDLE), 0.5, 0.25, "At its edge");
+		assert.ok(shape.getBoundsByDrawing(true).r >= SHADOW_RIGHT + 2 + 0.5, "The bounds include it");
+	});
+
+	// A horizontal line of 70 mm from (30, 30) with a large arrow head
+	function CreateArrow(width, shadow)
+	{
+		const stroke = builderApi.CreateStroke(width * EMU_IN_MM, builderApi.CreateSolidFill(builderApi.CreateRGBColor(0, 0, 255)));
+		const apiShape = builderApi.CreateShape("line", 70 * EMU_IN_MM, 0, builderApi.CreateNoFill(), stroke);
+		builderApi.GetPresentation().GetSlideByIndex(0).AddObject(apiShape);
+		apiShape.SetPosition(30 * EMU_IN_MM, 30 * EMU_IN_MM);
+		const shape = apiShape.Shape;
+		const pen = shape.spPr.ln.createDuplicate();
+		const arrow = new AscFormat.EndArrow();
+		arrow.setType(AscFormat.LineEndType.Triangle);
+		arrow.setW(AscFormat.LineEndSize.Large);
+		arrow.setLen(AscFormat.LineEndSize.Large);
+		pen.setTailEnd(arrow);
+		const join = new AscFormat.LineJoin();
+		join.setType(AscFormat.LineJoinType.Round);
+		pen.setJoin(join);
+		shape.spPr.setLn(pen);
+		shape.spPr.xfrm.setExtY(0);
+		shape.changeShadow(shadow);
+		shape.recalculate();
+		return shape;
+	}
+	// A shape of 60 x 40 mm with an outline with pointed corners
+	function CreateOutlined(type, width, options)
+	{
+		const blue = () => builderApi.CreateSolidFill(builderApi.CreateRGBColor(0, 0, 255));
+		const size = options && options.size || [SHAPE.w, SHAPE.h];
+		const apiShape = builderApi.CreateShape(type, size[0] * EMU_IN_MM, size[1] * EMU_IN_MM, options && options.isNoFill ? builderApi.CreateNoFill() : blue(),
+			width ? builderApi.CreateStroke(width * EMU_IN_MM, blue()) : builderApi.CreateStroke(0, builderApi.CreateNoFill()));
+		builderApi.GetPresentation().GetSlideByIndex(0).AddObject(apiShape);
+		apiShape.SetPosition(40 * EMU_IN_MM, 30 * EMU_IN_MM);
+		const shape = apiShape.Shape;
+		if (width)
+		{
+			const join = new AscFormat.LineJoin();
+			join.setType(AscFormat.LineJoinType.Miter);
+			shape.spPr.ln.setJoin(join);
+		}
+		shape.spPr.xfrm.setRot(options && options.rot || 0);
+		shape.changeShadow(options && options.shadow || null);
+		shape.recalculate();
+		return shape;
+	}
+
+	// What is drawn on a canvas, in pixels
+	function GetExtent(canvas)
+	{
+		const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+		const extent = {l : Infinity, t : Infinity, r : 0, b : 0};
+		for (let index = 3; index < data.length; index += 4)
+		{
+			if (data[index] < 26)
+				continue;
+			const x = ((index - 3) / 4) % canvas.width;
+			const y = Math.floor((index - 3) / 4 / canvas.width);
+			extent.l = Math.min(extent.l, x);
+			extent.t = Math.min(extent.t, y);
+			extent.r = Math.max(extent.r, x + 1);
+			extent.b = Math.max(extent.b, y + 1);
+		}
+		return extent;
+	}
+	function DrawShadow(shape, scale)
+	{
+		const page = CreatePage(scale || 10);
+		shape.updateShdwPosition();
+		shape.shdwSp.draw(page.graphics);
+		return page;
+	}
+	QUnit.test("An arrow head is not cut off on a small page", function (assert)
+	{
+		const getHeight = (extent) => extent.b - extent.t;
+		[0.05, 1].forEach(function (width)
+		{
+			const hard = getHeight(GetExtent(DrawShadow(CreateArrow(width, CreateShadow({values : {blurRad : 0}})), 0.4).context.canvas));
+			const soft = getHeight(GetExtent(DrawShadow(CreateArrow(width, CreateShadow({values : {blurRad : 0.1 * EMU_IN_MM}})), 0.4).context.canvas));
+			assert.ok(hard >= 10 && soft >= hard, "Line of " + width + " mm: " + soft + " pixels high, " + hard + " without blur");
+		});
+	});
+
+	QUnit.test("A large blur does not need a large canvas", function (assert)
+	{
+		const shape = CreateShape(CreateShadow({values : {blurRad : 720 * 12700}}));
+		const page = CreatePage(10);
+		const createElement = document.createElement;
+		const canvases = [];
+		document.createElement = function (name)
+		{
+			const element = createElement.apply(document, arguments);
+			if (name === "canvas")
+				canvases.push(element);
+			return element;
+		};
+		try
+		{
+			shape.draw(page.graphics);
+		}
+		finally
+		{
+			document.createElement = createElement;
+		}
+		assert.strictEqual(canvases.length, 1, "One canvas is used");
+		assert.ok(canvases[0].width < SHAPE.w * 10 + 10 && canvases[0].height < SHAPE.h * 10 + 10,
+			"It is as large as the shape: " + canvases[0].width + " x " + canvases[0].height);
+	});
+
+	// A picture with a red left half; the rest is transparent or has another colour
+	function LoadPicture(url, rightColor, redWidth)
+	{
+		const canvas = document.createElement("canvas");
+		canvas.width = 60;
+		canvas.height = 40;
+		const context = canvas.getContext("2d");
+		context.fillStyle = "rgb(255, 0, 0)";
+		context.fillRect(0, 0, redWidth || 30, 40);
+		if (rightColor)
+		{
+			context.fillStyle = rightColor;
+			context.fillRect(30, 0, 30, 40);
+		}
+		if (!editor.ImageLoader)
+			editor.ImageLoader = {map_image_index : {}};
+		const src = AscCommon.getFullImageSrc2(url);
+		editor.ImageLoader.map_image_index[src] = {src : src, Image : canvas, Status : AscFonts.ImageLoadStatus.Complete};
+	}
+	function CreatePicture(url, shadow, options)
+	{
+		const apiImage = builderApi.CreateImage(url, SHAPE.w * EMU_IN_MM, SHAPE.h * EMU_IN_MM);
+		builderApi.GetPresentation().GetSlideByIndex(0).AddObject(apiImage);
+		apiImage.SetPosition(SHAPE.x * EMU_IN_MM, SHAPE.y * EMU_IN_MM);
+		const picture = apiImage.Drawing || apiImage.Image;
+		if (options && options.fill)
+			picture.spPr.setFill(options.fill);
+		if (options && options.effects)
+			picture.blipFill.Effects = options.effects;
+		if (options && options.flipH)
+			picture.spPr.xfrm.setFlipH(true);
+		if (shadow)
+			picture.changeShadow(shadow);
+		picture.recalculate();
+		return picture;
+	}
+	const HALF_RIGHT = SHAPE.x + SHAPE.w / 2 + DISTANCE;
+
+	QUnit.test("The shadow of a picture follows its transparent parts", function (assert)
+	{
+		LoadPicture("half.png");
+		const shadow = CreateShadow({color : [0, 0, 255]});
+		let page = Draw(CreatePicture("half.png", shadow));
+		assert.deepEqual(page.getPixel(SHAPE.x + 5, MIDDLE), [255, 0, 0, 255], "The picture is drawn above its shadow");
+		CheckClose(assert, page.getAlpha(HALF_RIGHT, MIDDLE), 0.5, 0.03, "At the edge of the visible part");
+		CheckClose(assert, page.getAlpha(HALF_RIGHT + BLUR / 3, MIDDLE), 0.159, 0.03, "It fades out");
+		assert.deepEqual(page.getPixel(HALF_RIGHT - DISTANCE + 2, MIDDLE).slice(0, 3), [0, 0, 255], "It has the colour of the shadow");
+		assert.strictEqual(page.getAlpha(SHADOW_RIGHT - 1, MIDDLE), 0, "No shadow of the transparent part");
+
+		page = Draw(CreatePicture("half.png", CreateShadow({values : {blurRad : 0}})));
+		assert.strictEqual(page.getAlpha(HALF_RIGHT - 1.5, MIDDLE), 1, "Without blur: inside");
+		assert.strictEqual(page.getAlpha(HALF_RIGHT + 1.5, MIDDLE), 0, "Without blur: outside");
+
+		shadow.putTransparency(60);
+		page = Draw(CreatePicture("half.png", shadow));
+		CheckClose(assert, page.getAlpha(HALF_RIGHT - BLUR, MIDDLE), 0.4, 0.02, "The transparency of the shadow is used");
+
+		page = Draw(CreatePicture("half.png", CreateShadow(), {flipH : true}));
+		CheckFade(assert, page, "Mirrored picture");
+		assert.strictEqual(page.getAlpha(SHAPE.x + SHAPE.w / 2 - 1, MIDDLE), 0, "Mirrored picture, transparent part");
+	});
+
+	QUnit.test("A picture which does not rotate with the shape keeps its size in the shadow", function (assert)
+	{
+		LoadPicture("quarter.png", null, 15);
+		[true, false].forEach(function (rotWithShape)
+		{
+			const picture = CreatePicture("quarter.png", CreateShadow({values : {dist : 50 * EMU_IN_MM}}));
+			picture.blipFill.rotWithShape = rotWithShape;
+			CheckClose(assert, Draw(picture).getAlpha(SHAPE.x + 15 + 50, MIDDLE), 0.5, 0.05, "At the edge of the visible part, rotWithShape " + rotWithShape);
+		});
+	});
+
+	QUnit.test("The shadow of a shape filled with a picture follows its transparent parts", function (assert)
+	{
+		LoadPicture("half.png");
+		const fill = new AscFormat.CUniFill();
+		fill.fill = new AscFormat.CBlipFill();
+		fill.fill.setRasterImageId("half.png");
+		fill.fill.setStretch(true);
+		[BLUR, 0].forEach(function (blur)
+		{
+			const shadow = CreateShadow({values : {blurRad : blur * EMU_IN_MM}});
+			shadow.putTransparency(60);
+			const shape = CreateShape(shadow);
+			shape.spPr.setFill(fill);
+			shape.recalculate();
+			const page = Draw(shape);
+			assert.deepEqual(page.getPixel(SHAPE.x + 5, MIDDLE), [255, 0, 0, 255], "The picture is drawn above its shadow, blur " + blur);
+			CheckClose(assert, page.getAlpha(HALF_RIGHT - blur - 1, MIDDLE), 0.4, 0.02, "Shadow of the visible part, blur " + blur);
+			assert.strictEqual(page.getAlpha(SHADOW_RIGHT - 5, MIDDLE), 0, "No shadow of the transparent part, blur " + blur);
+		});
+	});
+
+	QUnit.test("The outline of a picture is a part of its shadow", function (assert)
+	{
+		LoadPicture("full.png", "rgb(255, 0, 0)");
+		const fill = new AscFormat.CUniFill();
+		fill.fill = new AscFormat.CBlipFill();
+		fill.fill.setRasterImageId("full.png");
+		fill.fill.setStretch(true);
+		const pen = new AscFormat.CLn();
+		pen.setW(4 * EMU_IN_MM);
+		pen.setFill(AscFormat.CreateSolidFillRGB(0, 0, 255));
+		const create = {
+			"Shape" : (shadow) => CreateShape(shadow),
+			"Shape filled with a picture" : function (shadow)
+			{
+				const shape = CreateShape(shadow);
+				shape.spPr.setFill(fill);
+				return shape;
+			},
+			"Picture" : (shadow) => CreatePicture("full.png", shadow),
+			"Picture with a fill" : (shadow) => CreatePicture("full.png", shadow, {fill : AscFormat.CreateSolidFillRGB(0, 255, 0)})
+		};
+		for (const name in create)
+		{
+			// The outline is 4 mm wide, half of it is outside the shape
+			[[100000, 30], [50000, 15], [150000, 45]].forEach(function ([scale, halfWidth])
+			{
+				const shape = create[name](CreateShadow({values : {blurRad : 0, algn : 3, sx : scale, sy : scale}}));
+				shape.spPr.setLn(pen);
+				shape.recalculate();
+				const extent = GetExtent(DrawShadow(shape).context.canvas);
+				const middle = SHAPE.x + SHAPE.w / 2 + DISTANCE;
+				CheckClose(assert, extent.l / 10, middle - halfWidth - 2 * scale / 100000, 0.15, name + ", " + scale / 1000 + " %, left");
+				CheckClose(assert, extent.r / 10, middle + halfWidth + 2 * scale / 100000, 0.15, name + ", " + scale / 1000 + " %, right");
+			});
+		}
+
+		// The outline is scaled like the picture, also when the shape is turned or not a rectangle
+		const turned = (type, rot) => function (shadow)
+		{
+			const shape = CreateOutlined(type, 4, {rot : rot, shadow : shadow});
+			shape.spPr.setFill(fill);
+			return shape;
+		};
+		const shapes = {"Shape filled with a picture" : create["Shape filled with a picture"], "Picture" : create["Picture"], "Ellipse" : turned("ellipse", 0), "Rectangle on its side" : turned("rect", Math.PI / 2)};
+		for (const name in shapes)
+		{
+			[[50000, 50000], [150000, 150000], [50000, 150000]].forEach(function ([sx, sy])
+			{
+				const shape = shapes[name](CreateShadow({values : {blurRad : 0, algn : 3, dist : 0, sx : sx, sy : sy}}));
+				shape.spPr.setLn(pen);
+				shape.recalculate();
+				const extent = GetExtent(DrawShadow(shape).context.canvas);
+				const isOnSide = name === "Rectangle on its side";
+				const size = [(SHAPE.w + 4) * sx / 100000, (SHAPE.h + 4) * sy / 100000];
+				CheckClose(assert, (extent.r - extent.l) / 10, size[isOnSide ? 1 : 0], 0.3, name + ", " + sx / 1000 + " x " + sy / 1000 + " %, width");
+				CheckClose(assert, (extent.b - extent.t) / 10, size[isOnSide ? 0 : 1], 0.3, name + ", " + sx / 1000 + " x " + sy / 1000 + " %, height");
+			});
+		}
+
+		// Nothing but the outline can be seen of this picture
+		LoadPicture("empty.png", null, 0.001, "rgba(0, 0, 0, 0)");
+		const empty = CreatePicture("empty.png", CreateShadow({values : {blurRad : 0}}));
+		empty.spPr.setLn(pen);
+		empty.recalculate();
+		const page = DrawShadow(empty);
+		assert.strictEqual(page.getAlpha(SHADOW_RIGHT + 1, MIDDLE), 1, "The outline of a transparent picture");
+		assert.strictEqual(page.getAlpha(SHADOW_RIGHT - 5, MIDDLE), 0, "Inside the outline");
+	});
+
+	QUnit.test("The tiles of a picture get the size of the shadow", function (assert)
+	{
+		LoadPicture("tile.png");
+		// Only the upper left quarter of the picture is visible
+		editor.ImageLoader.map_image_index[AscCommon.getFullImageSrc2("tile.png")].Image.getContext("2d").clearRect(0, 20, 60, 20);
+		const fill = new AscFormat.CUniFill();
+		fill.fill = new AscFormat.CBlipFill();
+		fill.fill.setRasterImageId("tile.png");
+		const sizes = [[100, 100], [50, 50], [150, 150], [50, 150]];
+		[null, false].forEach((rotWithShape) => sizes.forEach(function ([width, height])
+		{
+			const shape = CreateShape(CreateShadow({values : {blurRad : 0, algn : 3, sx : width * 1000, sy : height * 1000}}));
+			fill.fill.rotWithShape = rotWithShape;
+			// The first tile does not begin in the corner of the shape
+			fill.fill.tile = new AscFormat.CBlipFillTile(4 * EMU_IN_MM, 3 * EMU_IN_MM);
+			shape.spPr.setFill(fill);
+			shape.recalculate();
+			const shadow = DrawShadow(shape);
+			shape.shdwSp = null;
+			const page = Draw(shape);
+			const [pagePixels, shadowPixels] = [page, shadow].map(({context}) => context.getImageData(0, 0, context.canvas.width, context.canvas.height));
+			const getAlpha = (pixels, x, y) => pixels.data[(Math.floor(y * 10) * pixels.width + Math.floor(x * 10)) * 4 + 3] / 255;
+			let different = 0, visible = 0, count = 0;
+			for (let x = 0.25; x < SHAPE.w; x += 0.5)
+			{
+				for (let y = 0.25; y < SHAPE.h; y += 0.5)
+				{
+					const expected = getAlpha(pagePixels, SHAPE.x + x, SHAPE.y + y);
+					const actual = getAlpha(shadowPixels, SHAPE.x + SHAPE.w / 2 + DISTANCE + (x - SHAPE.w / 2) * width / 100, MIDDLE + (y - SHAPE.h / 2) * height / 100);
+					visible += expected;
+					++count;
+					if (Math.abs(actual - expected) > 0.5)
+						++different;
+				}
+			}
+			assert.ok(visible > count / 8 && visible < count / 2 && different < count / 10, width + " x " + height + " %, rotWithShape " + rotWithShape + ": " + different + " of " + count + " points are different, " + Math.round(visible) + " visible");
+		}));
+	});
+
+	QUnit.test("The pointed corners of a shadow which is stretched are not cut off", function (assert)
+	{
+		// How far the tip of a triangle reaches above it, which is stretched with the shadow
+		const getTip = (w, h) => 6 / 2 / Math.sin(Math.atan2(w / 2, h));
+
+		// A Morph transition resizes it with the transform
+		const shape = CreateOutlined("triangle", 6, {isNoFill : true, shadow : CreateShadow({values : {blurRad : 0.1 * EMU_IN_MM}})});
+		shape.updateShdwPosition();
+		const transform = new AscCommon.CMatrix();
+		AscCommon.global_MatrixTransformer.ScaleAppend(transform, 1, 2.5);
+		AscCommon.global_MatrixTransformer.MultiplyAppend(transform, shape.shdwSp.transform);
+		const page = CreatePage(10);
+		shape.shdwSp.draw(page.graphics, transform);
+		CheckClose(assert, GetExtent(page.context.canvas).t / 10, 30 - 2.5 * getTip(60, 40), 0.5, "Resized by the transform");
+
+		LoadPicture("full.png", "rgb(255, 0, 0)");
+		const fill = new AscFormat.CUniFill();
+		fill.fill = new AscFormat.CBlipFill();
+		fill.fill.setRasterImageId("full.png");
+		fill.fill.setStretch(true);
+		const picture = CreateOutlined("triangle", 6, {size : [20, 40], shadow : CreateShadow({values : {blurRad : 0.1 * EMU_IN_MM, dist : 20 * EMU_IN_MM, dir : 90 * 60000, algn : 7, sx : 100000, sy : 250000}})});
+		picture.spPr.setFill(fill);
+		picture.recalculate();
+		picture.updateShdwPosition();
+		const top = picture.shdwSp.transform.TransformPointY(0, 3 * 2.5);
+		CheckClose(assert, GetExtent(DrawShadow(picture).context.canvas).t / 10, top - 2.5 * getTip(20, 40), 0.5, "Shadow of a picture, 250 % high");
+	});
+
+	QUnit.test("The fill behind a picture and the shadow", function (assert)
+	{
+		LoadPicture("half.png");
+		const transparentFill = AscFormat.CreateSolidFillRGB(0, 255, 0);
+		transparentFill.setTransparent(0);
+		CheckClose(assert, Draw(CreatePicture("half.png", CreateShadow(), {fill : transparentFill})).getAlpha(HALF_RIGHT, MIDDLE), 0.5, 0.03,
+			"A transparent fill does not remove the shadow of the picture");
+		CheckFade(assert, Draw(CreatePicture("half.png", CreateShadow(), {fill : AscFormat.CreateSolidFillRGB(0, 255, 0)})), "A visible fill has a shadow");
+	});
+
+	QUnit.test("A colour made transparent has no shadow", function (assert)
+	{
+		LoadPicture("white.png", "rgb(255, 255, 255)");
+		const effect = new AscFormat.CClrChange();
+		effect.clrFrom = AscFormat.CreateUniColorRGB(255, 255, 255);
+		effect.clrTo = AscFormat.CreateUniColorRGB(255, 255, 255);
+		effect.clrTo.addColorMod(new AscFormat.CColorMod("alpha", 0));
+		const page = Draw(CreatePicture("white.png", CreateShadow(), {effects : [effect]}));
+		CheckClose(assert, page.getAlpha(HALF_RIGHT, MIDDLE), 0.5, 0.03, "At the edge of the visible part");
+		assert.strictEqual(page.getAlpha(SHADOW_RIGHT - 1, MIDDLE), 0, "No shadow of the transparent colour");
+		CheckFade(assert, Draw(CreatePicture("white.png", CreateShadow())), "Without the effect");
+	});
+
+	// The Morph transition between two slides with one drawing each, on a page of the size of the slide
+	function CreateMorph(drawing1, drawing2)
+	{
+		const slides = [drawing1, drawing2].map(function (drawing)
+		{
+			const slide = builderApi.CreateSlide().Slide;
+			slide.setSlideSize(150, 100);
+			slide.shapeAdd(0, drawing);
+			drawing.setParent(slide);
+			return slide;
+		});
+		const effect = new AscCommonSlide.CSlideMorphEffect(slides[0], slides[1]);
+		return function (time)
+		{
+			const canvas = document.createElement("canvas");
+			canvas.width = 1500;
+			canvas.height = 1000;
+			effect.morph(time);
+			effect.draw(canvas, {x : 0, y : 0, w : canvas.width, h : canvas.height});
+			return canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+		};
+	}
+	function DrawStill(drawing)
+	{
+		const page = CreatePage(10);
+		page.context.fillStyle = "white";
+		page.context.fillRect(0, 0, 1500, 1000);
+		drawing.draw(page.graphics);
+		return page.context.getImageData(0, 0, 1500, 1000).data;
+	}
+	// The largest difference between two pages, on every millimetre between the edges
+	function GetDifference(page1, page2)
+	{
+		let result = {value : 0};
+		for (let y = 0; y < 100; ++y)
+		{
+			for (let x = 0; x < 150; ++x)
+			{
+				const index = ((y * 10 + 5) * 1500 + x * 10 + 5) * 4;
+				for (let channel = 0; channel < 3; ++channel)
+				{
+					const value = Math.abs(page1[index + channel] - page2[index + channel]);
+					if (value > result.value)
+						result = {value : value, x : x, y : y};
+				}
+			}
+		}
+		return result;
+	}
+
+	QUnit.test("The shadow does not jump when a Morph transition starts and ends", function (assert)
+	{
+		LoadPicture("half.png");
+		const variants = {
+			"Shape" : function () { return CreateShape(CreateShadow()); },
+			"Rotated shape" : function () { return CreateShape(CreateShadow(), {rot : Math.PI / 6}); },
+			"Shape with an outline only" : function () { return CreateShape(CreateShadow(), {isNoFill : true}); },
+			"Larger shadow" : function () { return CreateShape(CreateShadow({values : {sx : 120000, sy : 120000}})); },
+			"Shadow without blur" : function () { return CreateShape(CreateShadow({values : {blurRad : 0}})); },
+			"Picture" : function () { return CreatePicture("half.png", CreateShadow()); },
+			"Mirrored picture" : function () { return CreatePicture("half.png", CreateShadow(), {flipH : true}); }
+		};
+		for (const name in variants)
+		{
+			const drawings = [variants[name](), variants[name]()];
+			const still = DrawStill(drawings[0]);
+			const drawMorph = CreateMorph(drawings[0], drawings[1]);
+			[0, 1].forEach(function (time)
+			{
+				const difference = GetDifference(drawMorph(time), still);
+				assert.ok(difference.value <= 12, name + (time ? ", end" : ", start") + ": " + JSON.stringify(difference));
+			});
+		}
+	});
+
+	QUnit.test("The shadow follows a shape which is moved by a Morph transition", function (assert)
+	{
+		const MOVE = 20;
+		const shape1 = CreateShape(CreateShadow());
+		const shape2 = CreateShape(CreateShadow());
+		shape2.spPr.xfrm.setOffX(SHAPE.x + MOVE);
+		shape2.recalculate();
+		const page = CreateMorph(shape1, shape2)(0.5);
+		FADE.forEach(function ([distance, share])
+		{
+			const x = Math.floor((SHADOW_RIGHT + MOVE / 2 + distance * BLUR) * 10);
+			// The shadows of both shapes are drawn on top of each other, each with half of its strength
+			const expected = 1 - Math.pow(1 - share / 2, 2);
+			CheckClose(assert, 1 - page[(MIDDLE * 10 * 1500 + x) * 4] / 255, expected, 0.03, "Halfway, " + distance.toFixed(2) + " of the blur radius from the edge");
+		});
+	});
+
+	QUnit.test("Surfaces without a canvas get a hard edge", function (assert)
+	{
+		const shape = CreateShape(CreateShadow());
+		const renderer = new AscCommon.CDocumentRenderer();
+		renderer.BeginPage(150, 100);
+		assert.strictEqual(shape.shdwSp.drawSoftShdw(renderer, shape.shdwSp.transform), false, "PDF");
+		const start = renderer.Memory.pos;
+		shape.shdwSp.draw(renderer);
+		assert.ok(renderer.Memory.pos > start, "The hard shadow is written");
+	});
+});

@@ -33,6 +33,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+/*
+ * SPDX-FileCopyrightText: Euro-Office contributors
+ * Modified by Euro-Office contributors, see MODIFICATIONS.txt
+ */
+
 "use strict";
 
 
@@ -1271,7 +1276,15 @@
 		const oOldBounds = this.drawing.bounds;
 		this.drawing.transform = this.drawingParams.transform;
 		this.drawing.bounds = this.drawingParams.bounds;
-		this.drawWithAlpha(oGraphics, this.getAlpha(), oTransform);
+
+		// The texture begins at the bounds of the drawing, which have room for its outline and blur, and not at its corner
+		const oTextureBounds = this.drawing.getBoundsByDrawing(true);
+		const oTextureTransform = new AscCommon.CMatrix();
+		AscCommon.global_MatrixTransformer.TranslateAppend(oTextureTransform, oTextureBounds.x, oTextureBounds.y);
+		AscCommon.global_MatrixTransformer.MultiplyAppend(oTextureTransform, AscCommon.global_MatrixTransformer.Invert(this.drawingParams.transform));
+		AscCommon.global_MatrixTransformer.MultiplyAppend(oTextureTransform, oTransform);
+
+		this.drawWithAlpha(oGraphics, this.getAlpha(), oTextureTransform);
 		this.drawing.transform = oOldTransform;
 		this.drawing.bounds = oOldBounds;
 	};
