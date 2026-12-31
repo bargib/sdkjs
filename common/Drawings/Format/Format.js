@@ -5334,6 +5334,13 @@
 		asc_CShadowProperty.prototype.putDistance = function(nVal) {
 			this.dist = nVal * 36000 + 0.5 >> 0;
 		};
+		asc_CShadowProperty.prototype.getBlur = function() {
+			let nBlur = this.blurRad || 0;
+			return nBlur / 36000;
+		};
+		asc_CShadowProperty.prototype.putBlur = function(nVal) {
+			this.blurRad = nVal * 36000 + 0.5 >> 0;
+		};
 		asc_CShadowProperty.prototype.getColor = function() {
 			return AscCommon.CreateAscColor(this.color);
 		};
@@ -5366,6 +5373,8 @@
 		asc_CShadowProperty.prototype["putAngle"] = asc_CShadowProperty.prototype.putAngle;
 		asc_CShadowProperty.prototype["getDistance"] = asc_CShadowProperty.prototype.getDistance;
 		asc_CShadowProperty.prototype["putDistance"] = asc_CShadowProperty.prototype.putDistance;
+		asc_CShadowProperty.prototype["getBlur"] = asc_CShadowProperty.prototype.getBlur;
+		asc_CShadowProperty.prototype["putBlur"] = asc_CShadowProperty.prototype.putBlur;
 		asc_CShadowProperty.prototype["getColor"] = asc_CShadowProperty.prototype.getColor;
 		asc_CShadowProperty.prototype["putColor"] = asc_CShadowProperty.prototype.putColor;
 		asc_CShadowProperty.prototype["putPreset"] = asc_CShadowProperty.prototype.putPreset;

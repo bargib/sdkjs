@@ -114,6 +114,27 @@ $(function ()
 		});
 	});
 
+	QUnit.test("Blur is read and set in millimetres", function (assert)
+	{
+		const shadow = new Asc.asc_CShadowProperty();
+		shadow["putPreset"]("t");
+		assert.strictEqual(shadow["getBlur"](), 50800 / EMU_IN_MM, "Blur of a new shadow");
+		assert.strictEqual(shadow["getPreset"](), "t", "Preset of a new shadow");
+
+		shadow["putBlur"](BLUR);
+		assert.strictEqual(shadow.blurRad, BLUR * EMU_IN_MM, "Stored in EMU");
+		assert.strictEqual(shadow["getBlur"](), BLUR, "Read back");
+		assert.strictEqual(shadow["getPreset"](), null, "Another blur is not the preset");
+
+		const read = CreateShape(shadow).spPr.effectProps.EffectLst.outerShdw;
+		assert.strictEqual(read.blurRad, BLUR * EMU_IN_MM, "Applied to the shape");
+
+		shadow["putBlur"](0);
+		assert.strictEqual(shadow["getBlur"](), 0, "No blur");
+		shadow.blurRad = null;
+		assert.strictEqual(shadow["getBlur"](), 0, "No value in the file");
+	});
+
 	QUnit.test("Colour and transparency of the shadow", function (assert)
 	{
 		const shadow = CreateShadow({color : [200, 100, 50]});
