@@ -1454,6 +1454,7 @@
     CWrapperBase.prototype.getBoundsByDrawing = function (bMorph) {
         return this.bounds;
     };
+    CWrapperBase.prototype.getAnimBounds = AscFormat.CGraphicObjectBase.prototype.getAnimBounds;
     CWrapperBase.prototype.isShape = function () {
         return false;
     };

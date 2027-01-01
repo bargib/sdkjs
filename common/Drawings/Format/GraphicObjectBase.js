@@ -3578,6 +3578,11 @@
 	};
 	// How far the outline can reach outside the geometry, in millimetres
 	CGraphicObjectBase.prototype.getOutlineMargin = function () {
+		if (this.isGroup()) {
+			return this.spTree.reduce(function (dMargin, oDrawing) {
+				return Math.max(dMargin, oDrawing.getOutlineMargin());
+			}, 0);
+		}
 		if (!this.pen || !this.pen.isVisible()) {
 			return 0;
 		}
@@ -3599,16 +3604,25 @@
 		});
 		return dMargin;
 	};
+	CGraphicObjectBase.prototype.checkShdwBounds = function (oBounds) {
+		if (this.updateShdwPosition()) {
+			oBounds.checkByOther(this.shdwSp.bounds);
+		}
+		if (this.isGroup()) {
+			this.spTree.forEach(function (oDrawing) {
+				oDrawing.checkShdwBounds(oBounds);
+			});
+		}
+	};
 	CGraphicObjectBase.prototype.getBoundsByDrawing = function (bMorph) {
 		const oCopy = this.bounds.copy();
-		if(this.updateShdwPosition()) {
-			oCopy.checkByOther(this.shdwSp.bounds);
-		}
+		this.checkShdwBounds(oCopy);
 		if(!bMorph) {
-			oCopy.l -= 3;
-			oCopy.r += 3;
-			oCopy.t -= 3;
-			oCopy.b += 3;
+			const dMargin = Math.max(3, this.getOutlineMargin());
+			oCopy.l -= dMargin;
+			oCopy.r += dMargin;
+			oCopy.t -= dMargin;
+			oCopy.b += dMargin;
 			oCopy.checkWH();
 			return oCopy;//TODO: do not count shape rect
 		}
@@ -3621,6 +3635,16 @@
 		}
 		oCopy.checkWH();
 		return oCopy;
+	};
+	// The place and size for animations: large enough for the shadow, but with the drawing itself in the middle,
+	// because it is turned and resized around its own centre
+	CGraphicObjectBase.prototype.getAnimBounds = function () {
+		const oBounds = this.getBoundsByDrawing();
+		const dCenterX = this.bounds.x + this.bounds.w / 2;
+		const dCenterY = this.bounds.y + this.bounds.h / 2;
+		const dHalfW = Math.max(dCenterX - oBounds.l, oBounds.r - dCenterX);
+		const dHalfH = Math.max(dCenterY - oBounds.t, oBounds.b - dCenterY);
+		return new CGraphicBounds(dCenterX - dHalfW, dCenterY - dHalfH, dCenterX + dHalfW, dCenterY + dHalfH);
 	};
 	CGraphicObjectBase.prototype.getPresentationSize = function () {
 		var oPresentation = editor.WordControl.m_oLogicDocument;

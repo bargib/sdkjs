@@ -668,6 +668,283 @@ $(function ()
 		});
 	});
 
+	function CreateSlideWith(drawing)
+	{
+		const index = logicDocument.GetSlidesCount();
+		logicDocument.addNextSlide(index);
+		editor.WordControl.Thumbnails.CalculatePlaces();
+		logicDocument.Set_CurPage(index);
+		const slide = logicDocument.Slides[index];
+		slide.shapeAdd(slide.cSld.spTree.length, drawing);
+		drawing.setParent(slide);
+		drawing.recalculate();
+		return slide;
+	}
+	// Plays an animation of a drawing on its own slide, returns the page at a time in milliseconds
+	function CreateAnimation(drawing, presetClass, presetId, subtype)
+	{
+		const slide = CreateSlideWith(drawing);
+		slide.graphicObjects.resetSelection();
+		slide.graphicObjects.selectObject(drawing, 0);
+		logicDocument.AddAnimation(presetClass, presetId, subtype || 0, null, false, false);
+		slide.graphicObjects.resetSelection();
+
+		const player = new AscFormat.CAnimationPlayer(slide, null);
+		const width = Math.round(player.getSlideWidth() * 4);
+		const height = Math.round(player.getSlideHeight() * 4);
+		player.timer.onFrame = function () {}; // The test sets the time
+		player.start();
+		player.timer.stopFrames();
+		player.onNextSlide();
+		player.onFrame();
+		return {
+			slide : slide,
+			width : width,
+			height : height,
+			// With attributes the page shows them instead of those of the animation
+			getPage : function (time, attributes)
+			{
+				const canvas = document.createElement("canvas");
+				canvas.width = width;
+				canvas.height = height;
+				player.timer.elapsed = time;
+				player.onFrame();
+				if (attributes)
+					player.animationDrawer.getSandwich(drawing.GetId()).getAttributesMap = () => attributes;
+				player.drawFrame(canvas, {x : 0, y : 0, w : width, h : height});
+				return canvas.getContext("2d").getImageData(0, 0, width, height);
+			},
+			stop : () => player.stop()
+		};
+	}
+	// The middle and the size, in millimetres, of the blue pixels: those of the shape, but not of its shadow
+	function GetBlue(page)
+	{
+		let left = Infinity, top = Infinity, right = 0, bottom = 0;
+		for (let index = 0; index < page.data.length; index += 4)
+		{
+			if (page.data[index + 2] > 200 && page.data[index] < 50 && page.data[index + 3] > 200)
+			{
+				const x = (index / 4) % page.width;
+				const y = Math.floor(index / 4 / page.width);
+				left = Math.min(left, x);
+				top = Math.min(top, y);
+				right = Math.max(right, x + 1);
+				bottom = Math.max(bottom, y + 1);
+			}
+		}
+		return {x : (left + right) / 8, y : (top + bottom) / 8, w : (right - left) / 4, h : (bottom - top) / 4};
+	}
+	function CheckBlue(assert, page, expected, message)
+	{
+		const blue = GetBlue(page);
+		for (const key in expected)
+			CheckClose(assert, blue[key], expected[key], 0.8, message + ", " + key);
+	}
+
+	QUnit.test("An animation turns and resizes a shape around its own centre, not that of the shape and its shadow", function (assert)
+	{
+		const shadows = {
+			"No shadow" : null,
+			"Soft shadow" : CreateShadow(),
+			"Hard shadow" : CreateShadow({values : {blurRad : 0}}),
+			"Shadow down to the left" : CreateShadow({values : {dir : 135 * 60000}})
+		};
+		// One turn and one and a half times the size, both in two seconds
+		const animations = {
+			"Spin" : {id : AscFormat.EMPHASIS_SPIN, sizes : {0 : [60, 40], 500 : [40, 60], 1000 : [60, 40], 1500 : [40, 60]}},
+			"Grow/Shrink" : {id : AscFormat.EMPHASIS_GROW_SHRINK, sizes : {0 : [60, 40], 500 : [67.5, 45], 1000 : [75, 50], 2000 : [90, 60]}}
+		};
+		for (const shadow in shadows)
+		{
+			for (const name in animations)
+			{
+				const shape = CreateShape(shadows[shadow] || CreateShadow());
+				if (!shadows[shadow])
+					shape.changeShadow(null);
+				shape.spPr.xfrm.setOffX(90);
+				shape.spPr.xfrm.setOffY(60);
+				const animation = CreateAnimation(shape, AscFormat.PRESET_CLASS_EMPH, animations[name].id);
+				for (const time in animations[name].sizes)
+				{
+					const [w, h] = animations[name].sizes[time];
+					CheckBlue(assert, animation.getPage(Number(time)), {x : 90 + SHAPE.w / 2, y : 60 + SHAPE.h / 2, w : w, h : h}, shadow + ", " + name + ", " + time + " ms");
+				}
+				// Halfway to the next quarter of a turn the corners reach furthest out
+				if (name === "Spin")
+					CheckBlue(assert, animation.getPage(250), {w : 100 / Math.SQRT2, h : 100 / Math.SQRT2}, shadow + ", " + name + ", an eighth of a turn");
+				animation.stop();
+			}
+		}
+	});
+
+	QUnit.test("An animated size is that of the shape itself", function (assert)
+	{
+		const centre = {x : SHAPE.x + SHAPE.w / 2, y : MIDDLE};
+		[null, 10, 30].forEach(function (distance)
+		{
+			const shape = CreateShape(CreateShadow({values : {dist : distance * EMU_IN_MM}}));
+			if (distance === null)
+				shape.changeShadow(null);
+			const animation = CreateAnimation(shape, AscFormat.PRESET_CLASS_ENTR, AscFormat.ENTRANCE_BASIC_ZOOM);
+			const text = "Shadow at " + distance + " mm, ";
+			CheckBlue(assert, animation.getPage(250), Object.assign({w : SHAPE.w / 2, h : SHAPE.h / 2}, centre), text + "halfway");
+			CheckBlue(assert, animation.getPage(5000), Object.assign({w : SHAPE.w, h : SHAPE.h}, centre), text + "at the end");
+
+			// A file can also have a part of the slide as the size
+			const size = {"ppt_w" : 45 / logicDocument.GetWidthMM(), "ppt_h" : 50 / logicDocument.GetHeightMM()};
+			CheckBlue(assert, animation.getPage(5000, size), Object.assign({w : 45, h : 50}, centre), text + "45 x 50 mm");
+			animation.stop();
+		});
+	});
+
+	QUnit.test("A horizontal line can be resized by an animation", function (assert)
+	{
+		const line = CreateShape(CreateShadow(), {isNoFill : true});
+		line.spPr.xfrm.setExtY(0);
+		const animation = CreateAnimation(line, AscFormat.PRESET_CLASS_ENTR, AscFormat.ENTRANCE_BASIC_ZOOM);
+		CheckBlue(assert, animation.getPage(250), {x : SHAPE.x + SHAPE.w / 2, y : SHAPE.y}, "Halfway");
+		CheckBlue(assert, animation.getPage(5000), {x : SHAPE.x + SHAPE.w / 2, y : SHAPE.y, w : SHAPE.w, h : 4}, "At the end");
+		animation.stop();
+	});
+
+	// The texture of an animation has to show as much as the page does
+	function CheckTexture(assert, drawing, message)
+	{
+		const expected = GetExtent(Draw(drawing).context.canvas);
+		const texture = drawing.getAnimTexture(10, false);
+		const actual = GetExtent(texture.canvas);
+		const offset = {l : texture.x, t : texture.y, r : texture.x, b : texture.y};
+		for (const side in expected)
+			CheckClose(assert, (actual[side] + offset[side]) / 10, expected[side] / 10, 0.25, message + ", " + side);
+	}
+
+	QUnit.test("The margin of an animation is as wide as the corners of the outline need", function (assert)
+	{
+		// The tip of a triangle, and the corners next to it, in line widths
+		const top = 0.5 / Math.sin(Math.atan2(30, 40));
+		const side = 0.5 / Math.sin(Math.atan2(40, 30) / 2);
+		const reach = {"ellipse" : 0.5, "roundRect" : 0.5, "rect" : Math.SQRT1_2, "diamond" : 0.5 / Math.sin(Math.atan2(20, 30)), "triangle" : Math.max(top, side)};
+		for (const type in reach)
+			CheckClose(assert, CreateOutlined(type, 6).getOutlineMargin(), 6 * reach[type], 0.05, type);
+
+		// The most pointed corner is where the path starts and ends
+		const slanted = CreateOutlined("triangle", 6);
+		slanted.spPr.geometry.setAdjValue("adj", 100000);
+		slanted.recalculate();
+		CheckClose(assert, slanted.getOutlineMargin(), 3 / Math.sin(Math.atan2(40, 60) / 2), 0.05, "triangle with its tip to the right");
+
+		// A corner next to a curve of the fourth degree, which here is straight
+		const curved = CreateOutlined("rect", 4, {isNoFill : true});
+		const geometry = new AscFormat.Geometry();
+		geometry.AddPathCommand(0, undefined, "none", undefined, undefined, undefined);
+		geometry.AddPathCommand(1, String(25 * EMU_IN_MM), String(40 * EMU_IN_MM));
+		geometry.AddPathCommand(2, String(30 * EMU_IN_MM), "0");
+		const points = [0, 0.25, 0.5, 0.75, 1].map((part) => ({x : String((30 + 5 * part) * EMU_IN_MM), y : String(40 * part * EMU_IN_MM)}));
+		geometry.pathLst[0].nurbsTo(points, [1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 1, 1, 1, 1, 1], 4);
+		curved.spPr.setGeometry(geometry);
+		curved.recalculate();
+		assert.ok(GetExtent(Draw(curved).context.canvas).t / 10 < 30 - 12, "The corner next to the curve is pointed");
+		CheckTexture(assert, curved, "Curve of the fourth degree");
+
+		["hexagon", "star5", "triangle", "rect", "heart", "cloud", "moon"].forEach(function (type)
+		{
+			[0, Math.PI / 6].forEach((rot) => CheckTexture(assert, CreateOutlined(type, 4, {isNoFill : true, rot : rot}), type + ", turned " + Math.round(rot * 180 / Math.PI)));
+		});
+	});
+
+	QUnit.test("A thick outline does not change the way of an animation", function (assert)
+	{
+		const LEFT = 8;
+		const effects = {"Fly In" : AscFormat.ENTRANCE_FLY_IN_FROM, "Wipe" : AscFormat.ENTRANCE_WIPE_FROM};
+		for (const name in effects)
+		{
+			["ellipse", "roundRect", "hexagon"].forEach(function (type)
+			{
+				const [thin, thick] = [0, 4].map(function (width)
+				{
+					const animation = CreateAnimation(CreateOutlined(type, width), AscFormat.PRESET_CLASS_ENTR, effects[name], LEFT);
+					const blue = GetBlue(animation.getPage(250));
+					animation.stop();
+					return blue;
+				});
+				CheckClose(assert, thick.x + thick.w / 2, thin.x + thin.w / 2 + (name === "Fly In" ? 2 : 0), 0.6, name + ", " + type + ", right side");
+			});
+		}
+	});
+
+	QUnit.test("Arrow heads and pointed corners are not cut off in an animation", function (assert)
+	{
+		const shadows = {"no shadow" : null, "hard shadow" : CreateShadow({values : {blurRad : 0}}), "soft shadow" : CreateShadow()};
+		for (const name in shadows)
+		{
+			CheckTexture(assert, CreateArrow(4, shadows[name]), "Arrow, " + name);
+			CheckTexture(assert, CreateOutlined("triangle", 4, {isNoFill : true, size : [70, 8], shadow : shadows[name]}), "Flat triangle, " + name);
+		}
+	});
+
+	QUnit.test("The shadows in a group are not cut off in an animation", function (assert)
+	{
+		function Group(drawings, rot, flipH)
+		{
+			const group = new AscFormat.CGroupShape();
+			group.setBDeleted(false);
+			group.setSpPr(new AscFormat.CSpPr());
+			group.spPr.setParent(group);
+			const xfrm = new AscFormat.CXfrm();
+			group.spPr.setXfrm(xfrm);
+			xfrm.setParent(group.spPr);
+			["setOffX", "setChOffX"].forEach((name) => xfrm[name](30));
+			["setOffY", "setChOffY"].forEach((name) => xfrm[name](20));
+			["setExtX", "setChExtX"].forEach((name) => xfrm[name](70));
+			["setExtY", "setChExtY"].forEach((name) => xfrm[name](50));
+			xfrm.setRot(rot);
+			xfrm.setFlipH(flipH);
+			drawings.forEach(function (drawing, index)
+			{
+				drawing.deleteDrawingBase();
+				group.addToSpTree(index, drawing);
+				drawing.setGroup(group);
+			});
+			return group;
+		}
+		function Create(blur, rot, flipH, isNested)
+		{
+			const inner = CreateShape(null);
+			inner.spPr.xfrm.setOffX(40);
+			inner.spPr.xfrm.setOffY(30);
+			const shape = CreateShape(CreateShadow({values : {blurRad : blur * EMU_IN_MM, dist : 20 * EMU_IN_MM}}));
+			const group = isNested ? Group([Group([shape, inner], 0, false)], rot, flipH) : Group([shape, inner], rot, flipH);
+			CreateSlideWith(group);
+			group.recalculate();
+			return group;
+		}
+		[0, BLUR].forEach(function (blur)
+		{
+			CheckTexture(assert, Create(blur, 0, false), "Blur " + blur);
+			CheckTexture(assert, Create(blur, Math.PI / 4, true), "Blur " + blur + ", turned and mirrored");
+			CheckTexture(assert, Create(blur, 0, false, true), "Blur " + blur + ", group in a group");
+		});
+
+		const arrow = CreateArrow(3, CreateShadow());
+		const group = Group([arrow, CreateShape(null)], 0, false);
+		CreateSlideWith(group);
+		group.recalculate();
+		CheckTexture(assert, group, "Arrow in a group");
+	});
+
+	QUnit.test("A shape with a shadow flies in from outside the slide to its own place", function (assert)
+	{
+		// It comes from the bottom, with the shadow above it
+		const shape = CreateShape(CreateShadow({values : {dir : 270 * 60000}}));
+		const animation = CreateAnimation(shape, AscFormat.PRESET_CLASS_ENTR, AscFormat.ENTRANCE_FLY_IN_FROM);
+		assert.ok(animation.getPage(0).data.every((value) => value === 255), "Only the white slide at the start");
+		const blue = GetBlue(animation.getPage(5000));
+		CheckClose(assert, blue.x, SHAPE.x + SHAPE.w / 2, 0.3, "At the end, x");
+		CheckClose(assert, blue.y, MIDDLE, 0.3, "At the end, y");
+		animation.stop();
+	});
+
 	QUnit.test("Surfaces without a canvas get a hard edge", function (assert)
 	{
 		const shape = CreateShape(CreateShadow());

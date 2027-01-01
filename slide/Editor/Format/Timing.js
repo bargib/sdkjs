@@ -1488,18 +1488,25 @@
             }
         }
     };
+    CTimeNodeBase.prototype.isSizeAnimation = function () {
+        return this.getAttributes().some(function (oAttr) {
+            return oAttr.text === "ppt_w" || oAttr.text === "ppt_h";
+        });
+    };
     CTimeNodeBase.prototype.getOrigAttrVal = function (sAttrName, sDrawingId) {
         var oTargetObject = this.getTargetObject(sDrawingId);
         if (!oTargetObject) {
             return null;
         }
-        var oBounds = oTargetObject.getBoundsByDrawing();
+        var oBounds = oTargetObject.getAnimBounds();
         var dCenterX = oBounds.x + oBounds.w / 2;
         var dCenterY = oBounds.y + oBounds.h / 2;
         var dSlideW = this.getSlideWidth();
         var dSlideH = this.getSlideHeight();
-        var dSpWidth = oBounds.w;
-        var dSpHeight = oBounds.h;
+        // An animated size is that of the drawing itself, an animated place has to leave room for the shadow
+        const oSizeBounds = this.isSizeAnimation() ? oTargetObject.bounds : oBounds;
+        var dSpWidth = oSizeBounds.w;
+        var dSpHeight = oSizeBounds.h;
 
         if (sAttrName === "ppt_x") {
             return dCenterX / dSlideW;
@@ -8239,7 +8246,7 @@
         var fRelTime = this.getRelativeTime(nElapsedTime, sDrawingId);
         var dPosX = null, dPosY = null;
         var dRelX = null, dRelY = null;
-        var oBounds = oTargetObject.getBoundsByDrawing();
+        var oBounds = oTargetObject.getAnimBounds();
         var fSlideW = this.getSlideWidth();
         var fSlideH = this.getSlideHeight();
         var fObjRelX = oBounds.x / fSlideW;
@@ -13599,12 +13606,14 @@
     };
     CAnimSandwich.prototype.getTransform = function(oDrawing, bMorph) {
         let oAttributesMap = this.getAttributesMap(oDrawing.Get_Id());
-        let oBounds = oDrawing.getBoundsByDrawing(bMorph);
+        let oBounds = oDrawing.getAnimBounds();
         let oPresSize = oDrawing.getPresentationSize();
         let fCenterX, fCenterY;
         let bTransform = false;
-        fCenterX = oBounds.x + oBounds.w / 2;
-        fCenterY = oBounds.y + oBounds.h / 2;
+        const fOrigCenterX = oBounds.x + oBounds.w / 2;
+        const fOrigCenterY = oBounds.y + oBounds.h / 2;
+        fCenterX = fOrigCenterX;
+        fCenterY = fOrigCenterY;
         if (AscFormat.isRealNumber(oAttributesMap["ppt_x"])) {
             fCenterX = oAttributesMap["ppt_x"] * oPresSize.w;
             bTransform = true;
@@ -13619,13 +13628,14 @@
             fScaleY = oAttributesMap["ScaleY"];
             bTransform = true;
         }
-        if (AscFormat.isRealNumber(oAttributesMap["ppt_w"])) {
-            let fOrigW = oBounds.w / oPresSize.w;
+        // A horizontal or vertical line has no height or width which can be resized
+        if (AscFormat.isRealNumber(oAttributesMap["ppt_w"]) && oDrawing.bounds.w > 0) {
+            let fOrigW = oDrawing.bounds.w / oPresSize.w;
             fScaleX *= oAttributesMap["ppt_w"] / fOrigW;
             bTransform = true;
         }
-        if (AscFormat.isRealNumber(oAttributesMap["ppt_h"])) {
-            let fOrigH = oBounds.h / oPresSize.h;
+        if (AscFormat.isRealNumber(oAttributesMap["ppt_h"]) && oDrawing.bounds.h > 0) {
+            let fOrigH = oDrawing.bounds.h / oPresSize.h;
             fScaleY *= oAttributesMap["ppt_h"] / fOrigH;
             bTransform = true;
         }
@@ -13643,8 +13653,10 @@
         let oTransform = null;
         if (bTransform) {
             oTransform = new AscCommon.CMatrix();
-            let hc = oBounds.w * 0.5;
-            let vc = oBounds.h * 0.5;
+            // The centre of the drawing in its texture
+            const oTextureBounds = oDrawing.getBoundsByDrawing(bMorph);
+            let hc = fOrigCenterX - oTextureBounds.x;
+            let vc = fOrigCenterY - oTextureBounds.y;
             AscCommon.global_MatrixTransformer.TranslateAppend(oTransform, -hc, -vc);
             if (fScaleX !== 1 || fScaleY !== 1) {
                 AscCommon.global_MatrixTransformer.ScaleAppend(oTransform, fScaleX, fScaleY);
@@ -14707,6 +14719,7 @@
             this.spPr.xfrm.offY = oBounds.y;
             this.bounds.fromOther(oBounds);
             this.boundsByDrawing = oTargetObject.getBoundsByDrawing();
+            this.animBounds = oTargetObject.getAnimBounds();
             this.recalculateTransform();
             this.calcGeometry = oGeometryObject.geometry;
             this.calcGeometry.Recalculate(this.extX, this.extY);
@@ -14807,8 +14820,8 @@
 				if (texture) {
 
 					oGraphics.put_GlobalAlpha(true, 0.5);
-					const horizontalCenter = this.boundsByDrawing.w * 0.5;
-					const verticalCenter = this.boundsByDrawing.h * 0.5;
+					const horizontalCenter = this.animBounds.x + this.animBounds.w * 0.5 - this.boundsByDrawing.x;
+					const verticalCenter = this.animBounds.y + this.animBounds.h * 0.5 - this.boundsByDrawing.y;
 
 					let oTransform = new AscCommon.CMatrix();
 					AscCommon.global_MatrixTransformer.TranslateAppend(oTransform, -horizontalCenter + dXS, -verticalCenter + dYS);
