@@ -3675,9 +3675,11 @@
 		let oCurrentBrush;
 		let oCurrentPen;
 		if (oBrushPen) {
-			this.brush = oBrushPen.brush;
+			// The picture itself is always drawn, only a fill behind it can be replaced
+			const isOwnPicture = this.blipFill && oBrushPen.brush && oBrushPen.brush.fill === this.blipFill;
+			this.brush = isOwnPicture ? oOldBrush : oBrushPen.brush;
 			this.pen = oBrushPen.pen;
-			oCurrentBrush = this.brush;
+			oCurrentBrush = oBrushPen.brush;
 			oCurrentPen = this.pen;
 		} else {
 			oCurrentBrush = this.getBrush();

@@ -324,13 +324,13 @@ $(function ()
 	});
 
 	// A picture with a red left half; the rest is transparent or has another colour
-	function LoadPicture(url, rightColor, redWidth)
+	function LoadPicture(url, rightColor, redWidth, red)
 	{
 		const canvas = document.createElement("canvas");
 		canvas.width = 60;
 		canvas.height = 40;
 		const context = canvas.getContext("2d");
-		context.fillStyle = "rgb(255, 0, 0)";
+		context.fillStyle = red || "rgb(255, 0, 0)";
 		context.fillRect(0, 0, redWidth || 30, 40);
 		if (rightColor)
 		{
@@ -931,6 +931,18 @@ $(function ()
 		CreateSlideWith(group);
 		group.recalculate();
 		CheckTexture(assert, group, "Arrow in a group");
+	});
+
+	QUnit.test("A half transparent picture and its shadow do not get darker in an animation", function (assert)
+	{
+		LoadPicture("semi.png", null, null, "rgba(255, 0, 0, 0.5)");
+		const shadow = CreateShadow({values : {dist : 70 * EMU_IN_MM, blurRad : 0}});
+		const animation = CreateAnimation(CreatePicture("semi.png", shadow), AscFormat.PRESET_CLASS_EMPH, AscFormat.EMPHASIS_GROW_SHRINK);
+		const page = animation.getPage(0);
+		const getPixel = (x) => Array.from(page.data.slice((MIDDLE * 4 * page.width + x * 4) * 4, (MIDDLE * 4 * page.width + x * 4) * 4 + 3));
+		getPixel(SHAPE.x + 10).forEach((value, index) => CheckClose(assert, value, [255, 127, 127][index], 2, "Picture, channel " + index));
+		getPixel(SHAPE.x + 10 + 70).forEach((value, index) => CheckClose(assert, value, 127, 2, "Shadow, channel " + index));
+		animation.stop();
 	});
 
 	QUnit.test("A shape with a shadow flies in from outside the slide to its own place", function (assert)
