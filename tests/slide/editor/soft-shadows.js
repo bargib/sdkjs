@@ -576,6 +576,19 @@ $(function ()
 		CheckFade(assert, Draw(CreatePicture("white.png", CreateShadow())), "Without the effect");
 	});
 
+	function MorphSlides(slide1, slide2, width, height)
+	{
+		const effect = new AscCommonSlide.CSlideMorphEffect(slide1, slide2);
+		return function (time)
+		{
+			const canvas = document.createElement("canvas");
+			canvas.width = width;
+			canvas.height = height;
+			effect.morph(time);
+			effect.draw(canvas, {x : 0, y : 0, w : width, h : height});
+			return canvas.getContext("2d").getImageData(0, 0, width, height);
+		};
+	}
 	// The Morph transition between two slides with one drawing each, on a page of the size of the slide
 	function CreateMorph(drawing1, drawing2)
 	{
@@ -587,16 +600,8 @@ $(function ()
 			drawing.setParent(slide);
 			return slide;
 		});
-		const effect = new AscCommonSlide.CSlideMorphEffect(slides[0], slides[1]);
-		return function (time)
-		{
-			const canvas = document.createElement("canvas");
-			canvas.width = 1500;
-			canvas.height = 1000;
-			effect.morph(time);
-			effect.draw(canvas, {x : 0, y : 0, w : canvas.width, h : canvas.height});
-			return canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
-		};
+		const morph = MorphSlides(slides[0], slides[1], 1500, 1000);
+		return (time) => morph(time).data;
 	}
 	function DrawStill(drawing)
 	{
@@ -651,6 +656,22 @@ $(function ()
 		}
 	});
 
+	QUnit.test("A hard shadow fades in and out in a Morph transition", function (assert)
+	{
+		function Create()
+		{
+			const shadow = CreateShadow({values : {blurRad : 0}});
+			shadow.putTransparency(50);
+			return CreateShape(shadow);
+		}
+		const morph = CreateMorph(Create(), Create());
+		// Halfway both shadows are half as strong: 255 * 0.75 * 0.75
+		[[0.0001, 127], [0.5, 143], [0.9999, 127]].forEach(function ([time, expected])
+		{
+			CheckClose(assert, morph(time)[(MIDDLE * 10 * 1500 + (SHADOW_RIGHT - 5) * 10) * 4], expected, 2, "Time " + time);
+		});
+	});
+
 	QUnit.test("The shadow follows a shape which is moved by a Morph transition", function (assert)
 	{
 		const MOVE = 20;
@@ -666,6 +687,114 @@ $(function ()
 			const expected = 1 - Math.pow(1 - share / 2, 2);
 			CheckClose(assert, 1 - page[(MIDDLE * 10 * 1500 + x) * 4] / 255, expected, 0.03, "Halfway, " + distance.toFixed(2) + " of the blur radius from the edge");
 		});
+	});
+
+	QUnit.test("The shadow follows a shape which changes its size in a Morph transition", function (assert)
+	{
+		LoadPicture("half.png");
+		const SMALL = {x : 60, y : 50, w : 20, h : 10};
+		const HALFWAY = {x : 45, y : 35, w : 40, h : 25};
+		const shadow = (values) => CreateShadow({values : Object.assign({blurRad : 0}, values)});
+		const variants = {
+			"Shape" : () => CreateShape(shadow()),
+			"Rotated shape" : () => CreateShape(shadow(), {rot : Math.PI / 6}),
+			"Mirrored shape" : function ()
+			{
+				const shape = CreateShape(shadow());
+				shape.spPr.xfrm.setFlipH(true);
+				shape.spPr.xfrm.setFlipV(true);
+				return shape;
+			},
+			"Larger shadow" : () => CreateShape(shadow({sx : 120000, sy : 120000})),
+			"Shadow aligned to a corner" : () => CreateShape(shadow({sx : 120000, sy : 120000, algn : AscFormat.RECT_ALIGN_TL})),
+			"Picture" : () => CreatePicture("half.png", shadow()),
+			"Mirrored picture" : () => CreatePicture("half.png", shadow(), {flipH : true})
+		};
+		function Create(create, size)
+		{
+			const drawing = create();
+			const xfrm = drawing.spPr.xfrm;
+			xfrm.setOffX(size.x);
+			xfrm.setOffY(size.y);
+			xfrm.setExtX(size.w);
+			xfrm.setExtY(size.h);
+			drawing.recalculate();
+			return drawing;
+		}
+		// Both shadows are half transparent halfway, only the place is compared
+		const isCovered = (page) => page.filter((value, index) => index % 4 === 0).map((value) => value < 128 ? 1 : 0);
+		for (const name in variants)
+		{
+			const expected = isCovered(DrawStill(Create(variants[name], HALFWAY)));
+			[[SHAPE, SMALL, "smaller"], [SMALL, SHAPE, "larger"]].forEach(function ([from, to, text])
+			{
+				const actual = isCovered(CreateMorph(Create(variants[name], from), Create(variants[name], to))(0.5));
+				const covered = expected.filter((value) => value).length;
+				const different = expected.filter((value, index) => value !== actual[index]).length;
+				assert.ok(covered && different < covered / 40, name + " gets " + text + ", halfway: " + different + " of " + covered + " pixels are different");
+			});
+		}
+	});
+
+	QUnit.test("The shadow follows a shape which is turned by a Morph transition", function (assert)
+	{
+		LoadPicture("half.png");
+		const shadow = CreateShadow({values : {blurRad : 0}});
+		const variants = {
+			"Shape" : () => CreateShape(shadow),
+			"Mirrored shape" : function ()
+			{
+				const shape = CreateShape(shadow);
+				shape.spPr.xfrm.setFlipH(true);
+				return shape;
+			},
+			"Shape with an outline only" : () => CreateShape(shadow, {isNoFill : true}),
+			"Picture" : () => CreatePicture("half.png", shadow),
+			"Mirrored picture" : () => CreatePicture("half.png", shadow, {flipH : true})
+		};
+		const SIZES = {from : {w : 60, h : 40}, to : {w : 40, h : 20}, halfway : {w : 50, h : 30}};
+		function Create(create, degrees, size)
+		{
+			const drawing = create();
+			const xfrm = drawing.spPr.xfrm;
+			xfrm.setRot(degrees * Math.PI / 180);
+			xfrm.setExtX(size.w);
+			xfrm.setExtY(size.h);
+			drawing.recalculate();
+			return drawing;
+		}
+		const isCovered = (page) => page.filter((value, index) => index % 4 === 0).map((value) => value < 128 ? 1 : 0);
+		// The last one goes the shorter way round, past 0 degrees
+		const turns = [[0, 45, 22.5], [0, 90, 45], [90, 0, 45], [0, 180, 90], [135, 315, 225], [320, 60, 10]];
+		for (const name in variants)
+		{
+			// The width of an outline would change with the size
+			const sizes = name === "Shape with an outline only" ? {from : SIZES.from, to : SIZES.from, halfway : SIZES.from} : SIZES;
+			turns.forEach(function ([from, to, halfway])
+			{
+				const expected = isCovered(DrawStill(Create(variants[name], halfway, sizes.halfway)));
+				const actual = isCovered(CreateMorph(Create(variants[name], from, sizes.from), Create(variants[name], to, sizes.to))(0.5));
+				const covered = expected.filter((value) => value).length;
+				const different = expected.filter((value, index) => value !== actual[index]).length;
+				assert.ok(covered && different < covered / 40, name + " from " + from + " to " + to + " degrees, halfway: " + different + " of " + covered + " pixels are different");
+			});
+		}
+	});
+
+	QUnit.test("A Morph transition of a line, which has no height", function (assert)
+	{
+		const lines = [1, 2].map(function ()
+		{
+			const line = CreateShape(CreateShadow(), {isNoFill : true});
+			line.spPr.xfrm.setExtY(0);
+			line.recalculate();
+			return line;
+		});
+		lines[1].spPr.xfrm.setExtX(SHAPE.w / 2);
+		lines[1].recalculate();
+		const page = CreateMorph(lines[0], lines[1])(0.5);
+		const x = SHAPE.x + SHAPE.w * 3 / 4 + DISTANCE - 5;
+		assert.ok(page[(SHAPE.y * 10 * 1500 + x * 10) * 4] < 128, "It still has a shadow");
 	});
 
 	function CreateSlideWith(drawing)
@@ -740,6 +869,18 @@ $(function ()
 		const blue = GetBlue(page);
 		for (const key in expected)
 			CheckClose(assert, blue[key], expected[key], 0.8, message + ", " + key);
+	}
+
+	// Two pages of the same size, the shadows may differ a little where they are blurred
+	function CheckSame(assert, actual, expected, message)
+	{
+		let different = 0;
+		for (let index = 0; index < expected.data.length; index += 4)
+		{
+			if (Math.abs(actual.data[index] - expected.data[index]) > 40)
+				++different;
+		}
+		assert.ok(different < 1500, message + ": " + different + " pixels are different");
 	}
 
 	QUnit.test("An animation turns and resizes a shape around its own centre, not that of the shape and its shadow", function (assert)
@@ -943,6 +1084,69 @@ $(function ()
 		getPixel(SHAPE.x + 10).forEach((value, index) => CheckClose(assert, value, [255, 127, 127][index], 2, "Picture, channel " + index));
 		getPixel(SHAPE.x + 10 + 70).forEach((value, index) => CheckClose(assert, value, 127, 2, "Shadow, channel " + index));
 		animation.stop();
+	});
+
+	QUnit.test("A Morph transition begins where the animations of the shape and its shadow ended", function (assert)
+	{
+		const animations = {
+			"Motion path" : [AscFormat.PRESET_CLASS_PATH, AscFormat.MOTION_RIGHT],
+			"Grow/Shrink" : [AscFormat.PRESET_CLASS_EMPH, AscFormat.EMPHASIS_GROW_SHRINK]
+		};
+		for (const name in animations)
+		{
+			const animation = CreateAnimation(CreateShape(CreateShadow()), ...animations[name]);
+			const last = animation.getPage(100000);
+			animation.stop();
+			const next = CreateSlideWith(CreateShape(CreateShadow()));
+			const morph = MorphSlides(animation.slide, next, animation.width, animation.height);
+			CheckSame(assert, morph(0.0001), last, name + ", at the start");
+			const still = CreateAnimation(CreateShape(CreateShadow()), AscFormat.PRESET_CLASS_EMPH, AscFormat.EMPHASIS_SPIN);
+			CheckSame(assert, morph(0.9999), still.getPage(0), name + ", at the end");
+			still.stop();
+		}
+	});
+
+	QUnit.test("The shadow of a picture which does not rotate with the shape is not turned by a Morph transition", function (assert)
+	{
+		LoadPicture("half.png");
+		function Create()
+		{
+			const picture = CreatePicture("half.png", CreateShadow({values : {dist : 60 * EMU_IN_MM, blurRad : 0}}));
+			picture.blipFill.rotWithShape = false;
+			picture.spPr.xfrm.setRot(Math.PI / 2);
+			picture.recalculate();
+			return picture;
+		}
+		// Only the shadow, which is to the right of the picture
+		const getShadow = (page) => page.filter((value, index) => index % 4 === 0 && (index / 4) % 1500 > 850).map((value) => value < 128 ? 1 : 0);
+		const expected = getShadow(DrawStill(Create()));
+		const morph = CreateMorph(Create(), Create());
+		[0.0001, 0.5].forEach(function (time)
+		{
+			const actual = getShadow(morph(time));
+			const covered = expected.filter((value) => value).length;
+			const different = expected.filter((value, index) => value !== actual[index]).length;
+			assert.ok(covered && different < covered / 40, "Time " + time + ": " + different + " of " + covered + " pixels are different");
+		});
+	});
+
+	QUnit.test("The blur keeps its width when the shape changes its size in a Morph transition", function (assert)
+	{
+		function Create(width)
+		{
+			const shape = CreateShape(CreateShadow());
+			shape.spPr.xfrm.setExtX(width);
+			shape.recalculate();
+			return shape;
+		}
+		const expected = DrawStill(Create(33));
+		const actual = CreateMorph(Create(60), Create(6))(0.5);
+		const edge = SHAPE.x + 33 + DISTANCE;
+		const getDarkness = (page, x) => 255 - page[(MIDDLE * 10 * 1500 + x * 10) * 4];
+		[3, 6, 9, 12, 18].forEach(function (distance)
+		{
+			CheckClose(assert, getDarkness(actual, edge + distance), getDarkness(expected, edge + distance), 5, distance + " mm from the edge");
+		});
 	});
 
 	QUnit.test("A shape with a shadow flies in from outside the slide to its own place", function (assert)

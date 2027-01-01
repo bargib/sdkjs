@@ -172,6 +172,18 @@
     CMorphObjectBase.prototype.getValBetween = function(dVal1, dVal2) {
         return dVal1 + (dVal2 - dVal1) * this.relTime;
     };
+    // The shorter way round from one angle to the other
+    CMorphObjectBase.prototype.getRotateBetween = function(dRot1, dRot2) {
+        const nRot1 = AscFormat.normalizeRotate(dRot1 || 0);
+        const nRot2 = AscFormat.normalizeRotate(dRot2 || 0);
+        if(Math.abs(nRot2 - nRot1) <= Math.PI) {
+            return this.getValBetween(nRot1, nRot2);
+        }
+        if(nRot1 > nRot2) {
+            return AscFormat.normalizeRotate(this.getValBetween(nRot1 - 2*Math.PI, nRot2));
+        }
+        return AscFormat.normalizeRotate(this.getValBetween(nRot1, nRot2 - 2*Math.PI));
+    };
     CMorphObjectBase.prototype.getMorph = function () {
         return this.cache.parent;
     };
@@ -533,7 +545,7 @@
             oGeometry1, oDrawData1.brush, oDrawData1.pen, oDrawData1.transform,
             oGeometry2, oDrawData2.brush, oDrawData2.pen, oDrawData2.transform, !!(oDrawData1.animParams || oDrawData2.animParams || oShape1.group || oShape2.group));
         if(oGeometryMorph.isValid()) {
-					this.checkShadowMorph();
+					this.checkShadowMorph(oGeometryMorph.transformMorph, oDrawData1, oDrawData2);
 					this.addMorphObject(oGeometryMorph);
         }
         else {
@@ -563,41 +575,32 @@
         }
     }
     AscFormat.InitClassWithoutType(CShapeComplexMorph, CComplexMorphObject);
-	CShapeComplexMorph.prototype.getDrawingParamsWithoutRotate = function(shadowShape, nMainShapeRot) {
-		const oTransform = shadowShape.transform.CreateDublicate();
-		const oOldTransform = shadowShape.transform;
-		const oOldBounds = shadowShape.bounds;
-		const hc = shadowShape.extY / 2;
-		const wc = shadowShape.extX / 2;
-		AscCommon.global_MatrixTransformer.TranslateAppend(oTransform, -wc, -hc);
-		AscCommon.global_MatrixTransformer.RotateRadAppend(oTransform, nMainShapeRot);
-		AscCommon.global_MatrixTransformer.TranslateAppend(oTransform, wc, hc);
-		shadowShape.transform = oTransform;
-		shadowShape.recalculateBounds();
-		const oBounds = shadowShape.bounds.copy();
-		shadowShape.transform = oOldTransform;
-		shadowShape.bounds = oOldBounds;
-		return {bounds: oBounds, transform: oTransform};
+	// The place of the shadow on a shape, moved by the animations of the shape as well
+	CShapeComplexMorph.prototype.getShadowTransform = function(oShdwSp, oOuterShdw, oShape, oDrawData) {
+		const oTransform = oShdwSp.getShdwTransform(oOuterShdw, oShape);
+		if (oDrawData.animTransform) {
+			AscCommon.global_MatrixTransformer.MultiplyAppend(oTransform, oDrawData.animTransform);
+		}
+		return oTransform;
 	};
-	CShapeComplexMorph.prototype.checkShadowMorph = function() {
+	CShapeComplexMorph.prototype.checkShadowMorph = function(bRotate, oDrawData1, oDrawData2) {
+		const oRotate = bRotate ? {rot1: this.shape1.rot, rot2: this.shape2.rot} : null;
 		const oFirstShdwSp = this.shape1.shdwSp;
 		if (oFirstShdwSp) {
 			const oOuterShdw = this.shape1.getOuterShdw();
 			if (oOuterShdw) {
-				const oStartTransform = oFirstShdwSp.getShdwTransform(oOuterShdw, this.shape1);
-				const oEndTransform = oFirstShdwSp.getShdwTransform(oOuterShdw, this.shape2);
-				oFirstShdwSp.transform = oStartTransform;
-				this.addMorphObject(new CMorphedTransformDisappearObject(this.cache, oFirstShdwSp, this.relHeight1, oStartTransform, oEndTransform, this.getDrawingParamsWithoutRotate(oFirstShdwSp, this.shape1.rot)));
+				const oStartTransform = this.getShadowTransform(oFirstShdwSp, oOuterShdw, this.shape1, oDrawData1);
+				const oEndTransform = this.getShadowTransform(oFirstShdwSp, oOuterShdw, this.shape2, oDrawData2);
+				this.addMorphObject(new CMorphedTransformDisappearObject(this.cache, oFirstShdwSp, this.relHeight1, oStartTransform, oEndTransform, oRotate));
 			}
 		}
 		const oSecondShdwSp = this.shape2.shdwSp;
 		if (oSecondShdwSp) {
 			const oOuterShdw = this.shape2.getOuterShdw();
 			if (oOuterShdw) {
-				const oStartTransform = oSecondShdwSp.getShdwTransform(oOuterShdw, this.shape1);
-				const oEndTransform = oSecondShdwSp.getShdwTransform(oOuterShdw, this.shape2);
-				oSecondShdwSp.transform = oEndTransform;
-				this.addMorphObject(new CMorphedTransformAppearObject(this.cache, oSecondShdwSp, this.relHeight2, oStartTransform, oEndTransform, this.getDrawingParamsWithoutRotate(oSecondShdwSp, this.shape2.rot)));
+				const oStartTransform = this.getShadowTransform(oSecondShdwSp, oOuterShdw, this.shape1, oDrawData1);
+				const oEndTransform = this.getShadowTransform(oSecondShdwSp, oOuterShdw, this.shape2, oDrawData2);
+				this.addMorphObject(new CMorphedTransformAppearObject(this.cache, oSecondShdwSp, this.relHeight2, oStartTransform, oEndTransform, oRotate));
 			}
 		}
 	};
@@ -619,11 +622,12 @@
                 pen: oPen,
                 opacity: dOpacity || 0,
                 isVisible: bVisible,
+                animTransform: oAnimTransform,
                 animParams: oAnimParams
             };
         }
 
-        let oTransform, oTransformText, oBrush, oPen, dOpacity;
+        let oTransform, oTransformText, oBrush, oPen, dOpacity, oAnimTransform = null;
         if(!oAnimParams) {
             oTransform = oDrawing.transform;
             oTransformText = oDrawing.transformText;
@@ -646,6 +650,8 @@
                 let oShiftMatrix = new AscCommon.CMatrix();
                 AscCommon.global_MatrixTransformer.TranslateAppend(oShiftMatrix, -oBounds.x, -oBounds.y);
 
+                oAnimTransform = oShiftMatrix.CreateDublicate();
+                AscCommon.global_MatrixTransformer.MultiplyAppend(oAnimTransform, oAnimParams.transform);
                 function transformMtx(oMtx) {
                     if(!oMtx) {
                         return null;
@@ -775,21 +781,7 @@
                 }
                 oXfrm.flipH = oParent1.flipH;
                 oXfrm.flipV = oParent1.flipV;
-                let nRot1 = AscFormat.normalizeRotate(oParent1.rot || 0);
-                let nRot2 = AscFormat.normalizeRotate(oParent2.rot || 0);
-                let nAbsDiff1 = Math.abs(nRot2 - nRot1);
-                if(nAbsDiff1 <= Math.PI) {
-                    oXfrm.rot = this.getValBetween(nRot1, nRot2);
-                }
-                else {
-                    if(nRot1 > nRot2) {
-                        oXfrm.rot = AscFormat.normalizeRotate(this.getValBetween(nRot1 - 2*Math.PI, nRot2));
-                    }
-                    else {
-
-                        oXfrm.rot = AscFormat.normalizeRotate(this.getValBetween(nRot1, nRot2 - 2*Math.PI));
-                    }
-                }
+                oXfrm.rot = this.getRotateBetween(oParent1.rot, oParent2.rot);
                 const oAvLst = this.geometry1.avLst;
                 const oGdLst1 = this.geometry1.gdLst;
                 const oGdLst2 = this.geometry2.gdLst;
@@ -1256,50 +1248,66 @@
         this.drawWithAlpha(oGraphics, dAlpha);
     };
 
-		function CMorphedTransformFadeObject(oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oDrawingParams, bNoText) {
+		function CMorphedTransformFadeObject(oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oRotate, bNoText) {
 			CMorphedFadeObject.call(this, oTexturesCache, oDrawing, nRelH, bNoText);
 			this.transform1 = oTransform1;
 			this.transform2 = oTransform2;
-			this.drawingParams = oDrawingParams;
+			this.rotate = oRotate;
 		}
 	AscFormat.InitClassWithoutType(CMorphedTransformFadeObject, CMorphedFadeObject);
+	// Turns the drawing around its centre from the angle which it has in the transform to another one
+	CMorphedTransformFadeObject.prototype.getTurnedTransform = function(oTransform, dRotFrom, dRotTo) {
+		const dX = this.drawing.extX / 2;
+		const dY = this.drawing.extY / 2;
+		const dCenterX = oTransform.TransformPointX(dX, dY);
+		const dCenterY = oTransform.TransformPointY(dX, dY);
+		const oResult = oTransform.CreateDublicate();
+		AscCommon.global_MatrixTransformer.TranslateAppend(oResult, -dCenterX, -dCenterY);
+		AscCommon.global_MatrixTransformer.RotateRadAppend(oResult, (dRotFrom || 0) - dRotTo);
+		AscCommon.global_MatrixTransformer.TranslateAppend(oResult, dCenterX, dCenterY);
+		return oResult;
+	};
+	CMorphedTransformFadeObject.prototype.getTransform = function() {
+		let oTransform1 = this.transform1;
+		let oTransform2 = this.transform2;
+		if (this.rotate) {
+			// The numbers between those of two matrices with different angles would also make the drawing smaller
+			const dRot = this.getRotateBetween(this.rotate.rot1, this.rotate.rot2);
+			oTransform1 = this.getTurnedTransform(oTransform1, this.rotate.rot1, dRot);
+			oTransform2 = this.getTurnedTransform(oTransform2, this.rotate.rot2, dRot);
+		}
+		const oTransform = new AscCommon.CMatrix();
+		oTransform.tx = this.getValBetween(oTransform1.tx, oTransform2.tx);
+		oTransform.ty = this.getValBetween(oTransform1.ty, oTransform2.ty);
+		oTransform.sx = this.getValBetween(oTransform1.sx, oTransform2.sx);
+		oTransform.sy = this.getValBetween(oTransform1.sy, oTransform2.sy);
+		oTransform.shx = this.getValBetween(oTransform1.shx, oTransform2.shx);
+		oTransform.shy = this.getValBetween(oTransform1.shy, oTransform2.shy);
+		return oTransform;
+	};
+	// Drawn again for every frame: a stretched picture of the shadow would also stretch its blur
 	CMorphedTransformFadeObject.prototype.draw = function(oGraphics) {
-		let oTransform = new AscCommon.CMatrix();
-		oTransform.tx = this.getValBetween(this.transform1.tx, this.transform2.tx);
-		oTransform.ty = this.getValBetween(this.transform1.ty, this.transform2.ty);
-		oTransform.sx = this.getValBetween(this.transform1.sx, this.transform2.sx);
-		oTransform.sy = this.getValBetween(this.transform1.sy, this.transform2.sy);
-		oTransform.shx = this.getValBetween(this.transform1.shx, this.transform2.shx);
-		oTransform.shy = this.getValBetween(this.transform1.shy, this.transform2.shy);
-
 		const oOldTransform = this.drawing.transform;
-		const oOldBounds = this.drawing.bounds;
-		this.drawing.transform = this.drawingParams.transform;
-		this.drawing.bounds = this.drawingParams.bounds;
-
-		// The texture begins at the bounds of the drawing, which have room for its outline and blur, and not at its corner
-		const oTextureBounds = this.drawing.getBoundsByDrawing(true);
-		const oTextureTransform = new AscCommon.CMatrix();
-		AscCommon.global_MatrixTransformer.TranslateAppend(oTextureTransform, oTextureBounds.x, oTextureBounds.y);
-		AscCommon.global_MatrixTransformer.MultiplyAppend(oTextureTransform, AscCommon.global_MatrixTransformer.Invert(this.drawingParams.transform));
-		AscCommon.global_MatrixTransformer.MultiplyAppend(oTextureTransform, oTransform);
-
-		this.drawWithAlpha(oGraphics, this.getAlpha(), oTextureTransform);
+		this.drawing.transform = this.getTransform();
+		this.drawing.recalculateBounds();
+		oGraphics.put_GlobalAlpha(true, this.getAlpha());
+		this.drawing.draw(oGraphics);
+		oGraphics.put_GlobalAlpha(false, 1);
 		this.drawing.transform = oOldTransform;
-		this.drawing.bounds = oOldBounds;
+		this.drawing.recalculateBounds();
 	};
 	CMorphedTransformFadeObject.prototype.getAlpha = function() {
 		return 0;
 	};
-	function CMorphedTransformAppearObject(oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oDrawingParams, bNoText) {
-		CMorphedTransformFadeObject.call(this, oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oDrawingParams, bNoText);
+	function CMorphedTransformAppearObject(oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oRotate, bNoText) {
+		CMorphedTransformFadeObject.call(this, oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oRotate, bNoText);
 	}
 	AscFormat.InitClassWithoutType(CMorphedTransformAppearObject, CMorphedTransformFadeObject);
 	CMorphedTransformAppearObject.prototype.getAlpha = function() {
 		return this.relTime;
 	};
-	function CMorphedTransformDisappearObject(oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oDrawingParams, bNoText) {
-		CMorphedTransformFadeObject.call(this, oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oDrawingParams, bNoText);
+	function CMorphedTransformDisappearObject(oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oRotate, bNoText) {
+		CMorphedTransformFadeObject.call(this, oTexturesCache, oDrawing, nRelH, oTransform1, oTransform2, oRotate, bNoText);
 	}
 	AscFormat.InitClassWithoutType(CMorphedTransformDisappearObject, CMorphedTransformFadeObject);
 	CMorphedTransformDisappearObject.prototype.getAlpha = function() {

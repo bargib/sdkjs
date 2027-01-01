@@ -1500,8 +1500,18 @@
 		graphics.reset();
 		return true;
 	};
+	// A Morph transition also places the shadow on the other shape, which can have another size
+	CGraphicObjectBase.prototype.scaleShdwTransform = function (transform, mainShape) {
+		const owner = this.shdwOwner;
+		if (owner && owner !== mainShape) {
+			const scaleX = owner.extX && mainShape.extX ? mainShape.extX / owner.extX : 1;
+			const scaleY = owner.extY && mainShape.extY ? mainShape.extY / owner.extY : 1;
+			AscCommon.global_MatrixTransformer.ScaleAppend(transform, scaleX, scaleY);
+		}
+	};
 	CGraphicObjectBase.prototype.getShdwTransform = function(outerShdw, mainShape) {
 		const oTransform = new AscCommon.CMatrix();
+		this.scaleShdwTransform(oTransform, mainShape);
 		if(this.flipH) {
 			AscCommon.global_MatrixTransformer.ScaleAppend(oTransform , -1, 1);
 		}
